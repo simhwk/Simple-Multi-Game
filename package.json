@@ -1,0 +1,13 @@
+{
+  "name": "simple-multi-game",
+  "version": "0.1.0",
+  "private": true,
+  "description": "친구끼리 채팅 기반으로 즐기는 순간 판단 공수 대결 게임 프로토타입",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5"
+  }
+}

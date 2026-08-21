@@ -1,0 +1,206 @@
+:root {
+  --bg: #14121f;
+  --card: #1f1c30;
+  --text: #f2f0fa;
+  --muted: #9c96b8;
+  --accent: #6c5ce7;
+  --accent-2: #ff6b81;
+  --success: #2ecc71;
+  --fail: #e74c3c;
+  --border: #322c4a;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", sans-serif;
+  display: flex;
+  justify-content: center;
+  padding: 24px 16px;
+}
+
+#app { width: 100%; max-width: 480px; }
+
+.view { display: flex; flex-direction: column; gap: 14px; }
+.hidden { display: none !important; }
+
+h1 { font-size: 28px; margin: 0 0 4px; text-align: center; }
+h2 { text-align: center; margin: 0; }
+.subtitle { text-align: center; color: var(--muted); margin: 0 0 12px; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+label { font-size: 13px; color: var(--muted); }
+
+input {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #100e1c;
+  color: var(--text);
+  font-size: 16px;
+}
+
+.btn {
+  padding: 13px 16px;
+  border-radius: 10px;
+  border: none;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-primary { background: var(--accent); color: white; }
+.btn-primary:active { opacity: 0.85; }
+.btn-secondary { background: transparent; border: 1px solid var(--accent); color: var(--accent); }
+
+.divider {
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 4px 0;
+}
+
+.error { color: var(--fail); text-align: center; min-height: 18px; font-size: 14px; }
+
+.room-code {
+  text-align: center;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: 4px;
+  color: var(--accent);
+}
+
+.hint { text-align: center; color: var(--muted); font-size: 13px; margin: 0; }
+
+.player-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.player-list li {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.player-list .tag {
+  font-size: 11px;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 20px;
+  padding: 2px 8px;
+  margin-left: 6px;
+}
+
+.player-list .score { font-weight: 700; color: var(--accent-2); }
+
+.round-info { display: flex; flex-direction: column; gap: 6px; align-items: center; }
+#round-count { font-weight: 700; }
+
+.timer-bar {
+  width: 100%;
+  height: 8px;
+  background: var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+#timer-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--accent);
+  transition: width 0.1s linear;
+}
+
+.role-banner {
+  text-align: center;
+  font-size: 18px;
+  font-weight: 700;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.role-banner.attack { color: var(--accent-2); }
+.role-banner.defend { color: var(--success); }
+
+.lanes {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 10px;
+}
+
+.lane-btn {
+  padding: 22px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lane-btn:active { transform: scale(0.97); }
+.lane-btn.selected { background: var(--accent); border-color: var(--accent); }
+.lane-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.result-box {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#result-title { margin: 0; text-align: center; }
+
+#result-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#result-list li {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #100e1c;
+}
+
+#result-list li.broke { color: var(--fail); }
+#result-list li.blocked { color: var(--success); }
+
+#final-ranking li:first-child {
+  border-color: var(--accent-2);
+  box-shadow: 0 0 0 1px var(--accent-2);
+}

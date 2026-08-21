@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>공수 대결</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="app">
+
+  <!-- 시작 화면: 방 만들기 / 참가하기 -->
+  <section id="view-landing" class="view">
+    <h1>⚡ 공수 대결</h1>
+    <p class="subtitle">순간 판단으로 뚫거나 막는 눈치싸움 게임</p>
+
+    <div class="card">
+      <label>닉네임</label>
+      <input id="input-name" type="text" maxlength="12" placeholder="이름을 입력하세요" />
+
+      <button id="btn-create" class="btn btn-primary">방 만들기</button>
+
+      <div class="divider">또는</div>
+
+      <label>초대 코드</label>
+      <input id="input-code" type="text" maxlength="4" placeholder="예: ABCD" style="text-transform:uppercase" />
+      <button id="btn-join" class="btn btn-secondary">참가하기</button>
+    </div>
+
+    <p id="error-message" class="error"></p>
+  </section>
+
+  <!-- 대기실 -->
+  <section id="view-lobby" class="view hidden">
+    <h2>대기실</h2>
+    <div class="room-code">코드 <span id="lobby-code">----</span></div>
+    <p class="hint">친구들에게 코드를 알려주세요 (최소 3명 ~ 최대 10명)</p>
+
+    <ul id="lobby-players" class="player-list"></ul>
+
+    <button id="btn-start" class="btn btn-primary hidden">게임 시작</button>
+    <p id="lobby-wait" class="hint">방장이 시작하기를 기다리는 중...</p>
+  </section>
+
+  <!-- 게임 화면 -->
+  <section id="view-game" class="view hidden">
+    <div class="round-info">
+      <span id="round-count">라운드 1 / 5</span>
+      <div class="timer-bar"><div id="timer-fill"></div></div>
+    </div>
+
+    <div id="role-banner" class="role-banner">-</div>
+
+    <div class="lanes">
+      <button class="lane-btn" data-lane="left">⬅️ 왼쪽</button>
+      <button class="lane-btn" data-lane="center">⏺️ 중앙</button>
+      <button class="lane-btn" data-lane="right">➡️ 오른쪽</button>
+    </div>
+
+    <p id="choice-status" class="hint"></p>
+
+    <div id="result-box" class="result-box hidden">
+      <h3 id="result-title"></h3>
+      <ul id="result-list"></ul>
+      <button id="btn-next" class="btn btn-primary hidden">다음 라운드</button>
+      <p id="wait-host" class="hint hidden">방장이 다음 라운드를 시작하길 기다리는 중...</p>
+    </div>
+
+    <ul id="scoreboard" class="player-list"></ul>
+  </section>
+
+  <!-- 종료 화면 -->
+  <section id="view-end" class="view hidden">
+    <h2>🏁 게임 종료</h2>
+    <ol id="final-ranking" class="player-list"></ol>
+    <button id="btn-again" class="btn btn-primary hidden">다시하기</button>
+    <p id="end-wait" class="hint hidden">방장이 다시하기를 기다리는 중...</p>
+  </section>
+
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="client.js"></script>
+</body>
+</html>
