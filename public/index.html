@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0f1420">
+<title>포탄 대전</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- 홈 -->
+<section id="home" class="screen">
+  <div class="panel">
+    <h1>포탄 대전</h1>
+    <p class="sub">다 같이 동시에 조준하고, 동시에 쏜다.</p>
+    <input id="nick" maxlength="10" placeholder="닉네임" autocomplete="off">
+    <button id="btnCreate" class="primary">방 만들기</button>
+    <div class="or"><span>또는</span></div>
+    <div class="row">
+      <input id="code" maxlength="4" placeholder="코드 4자리" autocomplete="off" spellcheck="false">
+      <button id="btnJoin">참가</button>
+    </div>
+    <p id="homeMsg" class="msg"></p>
+  </div>
+</section>
+
+<!-- 로비 -->
+<section id="lobby" class="screen hidden">
+  <div class="panel">
+    <p class="sub">방 코드</p>
+    <div id="lobbyCode" class="code">----</div>
+    <button id="btnCopy" class="ghost">링크 복사</button>
+
+    <div id="playerList" class="players"></div>
+
+    <div id="hostBox" class="settings hidden">
+      <label>조준 시간
+        <select id="setTime">
+          <option value="10">10초</option>
+          <option value="15" selected>15초</option>
+          <option value="20">20초</option>
+          <option value="25">25초</option>
+        </select>
+      </label>
+      <label>궤적 보조선
+        <select id="setGuide">
+          <option value="0">없음</option>
+          <option value="0.3333333333333333" selected>앞 1/3 (기본)</option>
+          <option value="0.5">앞 1/2 (초보)</option>
+        </select>
+      </label>
+    </div>
+
+    <button id="btnStart" class="primary">게임 시작</button>
+    <p id="lobbyMsg" class="msg"></p>
+  </div>
+</section>
+
+<!-- 게임 -->
+<section id="game" class="screen hidden">
+  <div class="hud">
+    <div class="hud-l"><span id="roundLabel">R1</span></div>
+    <div class="hud-c"><span id="windLabel">바람 0</span></div>
+    <div class="hud-r"><span id="lockLabel"></span></div>
+  </div>
+
+  <div class="stage"><canvas id="cv"></canvas></div>
+
+  <div class="ctrl">
+    <div class="mybar">
+      <span id="myNick">나</span>
+      <div class="hpwrap"><div id="myHp" class="hp"></div></div>
+      <span id="myHpNum">100</span>
+    </div>
+
+    <div class="padrow">
+      <div id="pad"><div id="knob"></div><div id="padHint">당겨서 조준</div></div>
+      <div class="nums">
+        <div class="numrow"><button data-adj="a-1">−</button><span>각도 <b id="numAngle">60</b>°</span><button data-adj="a+1">＋</button></div>
+        <div class="numrow"><button data-adj="p-1">−</button><span>파워 <b id="numPower">60</b></span><button data-adj="p+1">＋</button></div>
+        <button id="btnFire" class="primary">발 사</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="overlay" class="overlay hidden"><div class="obox"><h2 id="ovTitle"></h2><p id="ovSub"></p><button id="btnAgain" class="primary hidden">한 판 더</button></div></div>
+</section>
+
+<script src="shared.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

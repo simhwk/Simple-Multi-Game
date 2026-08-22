@@ -1,0 +1,12 @@
+{
+  "name": "simple-multi-game",
+  "version": "0.1.0",
+  "description": "포탄 대전 - 브라우저 멀티플레이 포격 배틀로얄",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" },
+  "license": "MIT"
+}
