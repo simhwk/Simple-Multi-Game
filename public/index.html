@@ -57,6 +57,12 @@
           <option value="0.5">앞 1/2 (초보)</option>
         </select>
       </label>
+      <label>모드
+        <select id="setTeams">
+          <option value="0" selected>개인전</option>
+          <option value="1">팀전 (2:2, 아군 오사 있음)</option>
+        </select>
+      </label>
     </div>
 
     <button id="btnStart" class="primary">게임 시작</button>
@@ -81,6 +87,11 @@
       <span id="myHpNum">100</span>
     </div>
 
+    <div id="specRow" class="specrow hidden">
+      <p class="specMsg">탈락 — 관전 중. 응원을 보내보세요</p>
+      <div id="emoteRow" class="emoterow"></div>
+    </div>
+
     <div id="moveRow" class="moverow hidden">
       <div id="moveTrack">
         <div id="moveMid"></div>
@@ -96,6 +107,10 @@
     <div id="padRow" class="padrow">
       <div id="pad"><div id="knob"></div><div id="padHint">당겨서 조준</div></div>
       <div class="nums">
+        <div id="weaponRow" class="weaponrow">
+          <button data-weapon="basic" class="wbtn active">기본</button>
+          <button id="btnSpecial" data-weapon="" class="wbtn special hidden"></button>
+        </div>
         <div class="numrow"><button data-adj="a-1">−</button><span>각도 <b id="numAngle">60</b>°</span><button data-adj="a+1">＋</button></div>
         <div class="numrow"><button data-adj="p-1">−</button><span>파워 <b id="numPower">60</b></span><button data-adj="p+1">＋</button></div>
         <button id="btnFire" class="primary">발 사</button>

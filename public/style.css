@@ -96,6 +96,21 @@ select { padding: 10px; border-radius: 10px; border: 1px solid #2d3956; backgrou
 .numrow span { flex: 1; text-align: center; color: #8a97b1; }
 .numrow b { color: #e8edf7; font-size: 15px; }
 .numrow button { width: 40px; flex: 0 0 40px; padding: 8px 0; }
+
+.weaponrow { display: flex; gap: 6px; }
+.wbtn { flex: 1; padding: 8px 4px; font-size: 12px; border-radius: 10px; }
+.wbtn.active { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+.wbtn.special { border-color: #ffd43b; color: #ffd43b; }
+.wbtn.special.active { background: #ffd43b; border-color: #ffd43b; color: #1a1400; }
+
+.specrow { text-align: center; }
+.specMsg { margin: 0 0 10px; color: #8a97b1; font-size: 13px; }
+.emoterow { display: flex; gap: 8px; justify-content: center; }
+.emoterow button {
+  width: 46px; height: 46px; padding: 0; font-size: 22px; border-radius: 12px;
+  display: flex; align-items: center; justify-content: center;
+}
+.emoterow button:disabled { opacity: .35; }
 #btnFire { padding: 12px; }
 #btnFire.done { background: #22423a; border-color: #2f6b52; color: #8fd4ae; }
 

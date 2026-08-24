@@ -29,6 +29,21 @@
   const COLORS = ['#ff5c5c', '#4dabf7', '#51cf66', '#ffd43b',
                   '#cc5de8', '#ff922b', '#22d3ee', '#f783ac'];
 
+  /* 무기: 매 라운드 각자에게 무작위로 1발씩 지급된다 (안 쓰면 다음 라운드에 새로 바뀜). 기본탄은 무제한. */
+  const WEAPONS = ['shotgun', 'pierce', 'homing'];
+  const WEAPON_META = {
+    basic:   { name: '기본', desc: '무제한' },
+    shotgun: { name: '산탄', desc: '3발로 퍼짐 · 명중당 데미지는 약함' },
+    pierce:  { name: '관통', desc: '지형을 뚫고 들어가 안에서 터짐 · 강한 데미지' },
+    homing:  { name: '유도', desc: '적 쪽으로 살짝 휘어감 · 데미지는 약함' },
+  };
+  const WEAPON_DMG_MULT = { basic: 1, shotgun: 0.6, pierce: 1.15, homing: 0.55 };
+  const SHOTGUN_SPREAD = 85;     // 세 발의 좌우 속도 차이(px/s)
+  const PIERCE_EXTRA_T = 0.22;   // 지형에 닿은 뒤에도 더 파고드는 시간(초)
+  const HOMING_STEER = 60;       // 유도탄이 적 쪽으로 휘는 가속도(px/s^2)
+
+  const EMOTES = ['👍', '😂', '🔥', '😱', '💀', '👏'];   // 탈락자가 던지는 응원 이모지
+
   function mulberry32(a) {
     return function () {
       a |= 0; a = (a + 0x6D2B79F5) | 0;
@@ -75,45 +90,95 @@
     return { x: tank.x + Math.cos(r) * 20, y: tank.y - TANK_R - 4 - Math.sin(r) * 20 };
   }
 
-  /* 포탄 하나의 궤적. 모든 포탄은 '발사 전 지형'을 기준으로 각자 계산한다.
-     그래야 순서에 상관없이 결과가 같다. */
-  function traceShot(sx, sy, vx, vy, wind, terrain, tanks, ownerId) {
-    const pts = [];
-    const ax = wind * WIND_ACCEL;
-    let x = sx, y = sy, t = 0, hit = null;
+  function stepFlight(s, wind) {
+    s.vx += wind * WIND_ACCEL * DT;
+    s.vy += GRAVITY * DT;
+    s.x += s.vx * DT;
+    s.y += s.vy * DT;
+    s.t += DT;
+  }
 
-    while (t < MAX_FLIGHT) {
-      pts.push(x, y);
-      vx += ax * DT;
-      vy += GRAVITY * DT;
-      x += vx * DT;
-      y += vy * DT;
-      t += DT;
-
-      if (x < -300 || x > W + 300 || y > H + 300) { hit = { x, y, t, type: 'out' }; break; }
-
-      if (y >= 0) {
-        for (let i = 0; i < tanks.length; i++) {
-          const tk = tanks[i];
-          if (!tk.alive) continue;
-          if (tk.id === ownerId && t < 0.25) continue;   // 발사 직후 자기 포탄에 맞지 않도록
-          const dx = x - tk.x, dy = y - (tk.y - TANK_R * 0.6);
-          if (dx * dx + dy * dy <= (TANK_R + 4) * (TANK_R + 4)) {
-            hit = { x, y, t, type: 'tank', id: tk.id };
-            break;
-          }
-        }
-        if (hit) break;
-        const ix = Math.round(x);
-        if (ix >= 0 && ix < W && y >= terrain[ix]) {
-          hit = { x, y: terrain[ix], t, type: 'ground' };
-          break;
-        }
-      }
+  /* 한 스텝 이동 후 뭔가에 맞았는지 검사. ignoreTerrain이면 지형은 통과한다(관통탄용). */
+  function checkHit(s, terrain, tanks, ownerId, ignoreTerrain) {
+    if (s.x < -300 || s.x > W + 300 || s.y > H + 300) return { x: s.x, y: s.y, t: s.t, type: 'out' };
+    if (s.y < 0) return null;
+    for (let i = 0; i < tanks.length; i++) {
+      const tk = tanks[i];
+      if (!tk.alive) continue;
+      if (tk.id === ownerId && s.t < 0.25) continue;   // 발사 직후 자기 포탄에 맞지 않도록
+      const dx = s.x - tk.x, dy = s.y - (tk.y - TANK_R * 0.6);
+      if (dx * dx + dy * dy <= (TANK_R + 4) * (TANK_R + 4)) return { x: s.x, y: s.y, t: s.t, type: 'tank', id: tk.id };
     }
-    if (!hit) hit = { x, y, t, type: 'timeout' };
+    if (!ignoreTerrain) {
+      const ix = Math.round(s.x);
+      if (ix >= 0 && ix < W && s.y >= terrain[ix]) return { x: s.x, y: terrain[ix], t: s.t, type: 'ground' };
+    }
+    return null;
+  }
+
+  /* 포탄 하나의 궤적. 모든 포탄은 '발사 전 지형'을 기준으로 각자 계산한다.
+     그래야 순서에 상관없이 결과가 같다.
+     opts.t0: 애니메이션 표시용 시작 시각(관통탄 2단계 등에 사용). opts.maxT: 이 시각을 넘기면 강제 종료.
+     opts.ignoreTerrain: 지형을 통과한다(관통탄 2단계). */
+  function traceShot(sx, sy, vx, vy, wind, terrain, tanks, ownerId, opts) {
+    opts = opts || {};
+    const s = { x: sx, y: sy, vx, vy, t: opts.t0 || 0 };
+    const maxT = opts.maxT != null ? opts.maxT : MAX_FLIGHT;
+    const pts = [];
+    let hit = null;
+
+    while (s.t < maxT) {
+      pts.push(s.x, s.y);
+      stepFlight(s, wind);
+      hit = checkHit(s, terrain, tanks, ownerId, opts.ignoreTerrain);
+      if (hit) break;
+    }
+    if (!hit) hit = { x: s.x, y: s.y, t: s.t, type: opts.ignoreTerrain ? 'pierceEnd' : 'timeout' };
     pts.push(hit.x, hit.y);
-    return { pts, hit, flightTime: hit.t };
+    return { pts, hit, flightTime: hit.t, end: { x: s.x, y: s.y, vx: s.vx, vy: s.vy, t: s.t } };
+  }
+
+  /* 관통탄: 원래라면 지형에 닿았을 지점까지는 똑같이 날아가다가, 거기서 멈추지 않고
+     지형을 무시한 채 조금 더 파고들어가 그 안에서 터진다. */
+  function tracePierce(sx, sy, vx, vy, wind, terrain, tanks, ownerId) {
+    const normal = traceShot(sx, sy, vx, vy, wind, terrain, tanks, ownerId);
+    if (normal.hit.type !== 'ground') return normal;   // 탱크에 직격했거나 화면 밖이면 관통 의미 없음
+    return traceShot(sx, sy, vx, vy, wind, terrain, tanks, ownerId, {
+      maxT: normal.hit.t + PIERCE_EXTRA_T,
+      ignoreTerrain: true,
+    });
+  }
+
+  function nearestAliveEnemy(x, tanks, ownerId) {
+    let best = null, bestD = Infinity;
+    for (let i = 0; i < tanks.length; i++) {
+      const tk = tanks[i];
+      if (!tk.alive || tk.id === ownerId) continue;
+      const d = Math.abs(tk.x - x);
+      if (d < bestD) { bestD = d; best = tk; }
+    }
+    return best;
+  }
+
+  /* 유도탄: 매 스텝 가장 가까운 적 쪽으로 살짝 휘어간다. 위력은 약하다(WEAPON_DMG_MULT). */
+  function traceHoming(sx, sy, vx, vy, wind, terrain, tanks, ownerId) {
+    const s = { x: sx, y: sy, vx, vy, t: 0 };
+    const pts = [];
+    let hit = null;
+
+    while (s.t < MAX_FLIGHT) {
+      pts.push(s.x, s.y);
+      if (s.t > 0.15) {
+        const target = nearestAliveEnemy(s.x, tanks, ownerId);
+        if (target) s.vx += (target.x > s.x ? 1 : -1) * HOMING_STEER * DT;
+      }
+      stepFlight(s, wind);
+      hit = checkHit(s, terrain, tanks, ownerId, false);
+      if (hit) break;
+    }
+    if (!hit) hit = { x: s.x, y: s.y, t: s.t, type: 'timeout' };
+    pts.push(hit.x, hit.y);
+    return { pts, hit, flightTime: hit.t, end: { x: s.x, y: s.y, vx: s.vx, vy: s.vy, t: s.t } };
   }
 
   function blastDamage(dist) {
@@ -146,7 +211,8 @@
     MIN_SPEED, MAX_SPEED, TANK_R,
     BLAST_INNER, BLAST_OUTER, MAX_DMG, CARVE_R, KNOCKBACK,
     FALL_DMG_PER_PX, MAX_FALL_DMG, MAX_MOVE_DIST, COLORS,
+    WEAPONS, WEAPON_META, WEAPON_DMG_MULT, SHOTGUN_SPREAD, PIERCE_EXTRA_T, HOMING_STEER, EMOTES,
     mulberry32, makeTerrain, aimToVelocity, muzzle,
-    traceShot, blastDamage, carve, groundAt,
+    traceShot, tracePierce, traceHoming, blastDamage, carve, groundAt,
   };
 });

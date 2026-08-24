@@ -8,8 +8,9 @@ const state = {
   wind: 0, round: 0, deadline: 0,
   settings: { aimSeconds: 15, moveSeconds: 8, guide: 1 / 3 },
   aim: { angle: 60, power: 60 }, locked: false,
+  weaponOffer: null, weapon: 'basic',
   moveDist: 0, moveLocked: false, moveDragged: false, moveAnim: null,
-  anim: null, popups: [], myLastImpact: null,
+  anim: null, popups: [], emotePopups: [], myLastImpact: null,
   guideCache: null, connected: false, dragged: false,
 };
 
@@ -71,9 +72,11 @@ function handle(m) {
       state.terrain = Int16Array.from(m.terrain);
       state.wind = m.wind; state.round = m.round; state.deadline = m.deadline;
       state.locked = false; state.anim = null; state.popups = []; state.dragged = false;
+      state.weaponOffer = m.weaponOffer || null; state.weapon = 'basic'; state.guideCache = null;
       applyRoom(m.room);
       hideOverlay();
       setFireButton(false);
+      renderWeaponButtons();
       break;
 
     case 'progress':
@@ -85,14 +88,26 @@ function handle(m) {
       break;
 
     case 'gameOver': {
-      const w = m.room.players.find((p) => p.id === m.winnerId);
       applyRoom(m.room);
-      const mine = m.winnerId === state.id;
-      showOverlay(w ? (mine ? '내가 이겼다!' : `${w.nick} 승리`) : '전멸',
-                  w ? `${w.nick} · ${w.wins}승` : '아무도 남지 않았어요',
-                  isHost());
+      if (m.winnerTeam) {
+        const mates = m.room.players.filter((p) => p.team === m.winnerTeam);
+        const mine = mates.some((p) => p.id === state.id);
+        showOverlay(`${m.winnerTeam}팀 승리` + (mine ? ' — 우리 팀!' : ''),
+                    mates.map((p) => p.nick).join(', '),
+                    isHost());
+      } else {
+        const w = m.room.players.find((p) => p.id === m.winnerId);
+        const mine = m.winnerId === state.id;
+        showOverlay(w ? (mine ? '내가 이겼다!' : `${w.nick} 승리`) : '전멸',
+                    w ? `${w.nick} · ${w.wins}승` : '아무도 남지 않았어요',
+                    isHost());
+      }
       break;
     }
+
+    case 'emote':
+      state.emotePopups.push({ x: m.x, y: m.y, emoji: m.emoji, nick: m.nick, t0: performance.now() });
+      break;
 
     case 'aborted':
       applyRoom(m.room);
@@ -129,8 +144,11 @@ function applyRoom(room) {
     $('myHpNum').textContent = Math.max(0, p.hp);
   }
 
-  $('moveRow').classList.toggle('hidden', state.phase !== 'moving');
-  $('padRow').classList.toggle('hidden', state.phase === 'moving');
+  const inRound = state.phase === 'moving' || state.phase === 'aiming' || state.phase === 'firing';
+  const spectating = inRound && p && !p.alive;
+  $('specRow').classList.toggle('hidden', !spectating);
+  $('moveRow').classList.toggle('hidden', spectating || state.phase !== 'moving');
+  $('padRow').classList.toggle('hidden', spectating || state.phase === 'moving');
 }
 
 /* ------------------------------------------------------------- 화면 전환 */
@@ -163,6 +181,7 @@ function renderLobby(room) {
   $('setTime').value = String(room.settings.aimSeconds);
   $('setMoveTime').value = String(room.settings.moveSeconds);
   $('setGuide').value = String(room.settings.guide);
+  $('setTeams').value = room.settings.teams ? '1' : '0';
   const n = room.players.filter((p) => p.connected).length;
   $('btnStart').disabled = n < 2;
   $('lobbyMsg').textContent = n < 2 ? '2명 이상 모이면 시작할 수 있어요' : '';
@@ -173,9 +192,10 @@ function renderLobby(room) {
 function startAnim(m) {
   const preTanks = state.players.filter((p) => p.alive).map((p) => ({ id: p.id, x: p.x, y: p.y, alive: true }));
   const shots = m.shots.map((s) => {
-    const r = S.traceShot(s.x, s.y, s.vx, s.vy, m.wind, state.terrain, preTanks, s.id);
+    const trace = s.weapon === 'pierce' ? S.tracePierce : s.weapon === 'homing' ? S.traceHoming : S.traceShot;
+    const r = trace(s.x, s.y, s.vx, s.vy, m.wind, state.terrain, preTanks, s.id);
     const pl = state.players.find((p) => p.id === s.id);
-    return { pts: r.pts, hit: r.hit, flightTime: r.flightTime, color: pl ? pl.color : '#fff', exploded: false };
+    return { pts: r.pts, hit: r.hit, flightTime: r.flightTime, weapon: s.weapon, color: pl ? pl.color : '#fff', exploded: false };
   });
   const maxFlight = shots.reduce((a, s) => Math.max(a, s.flightTime), 0);
   state.anim = { t0: performance.now(), shots, maxFlight };
@@ -228,14 +248,29 @@ function resize() {
 function guideTrace() {
   const p = me();
   if (!p || !p.alive || !state.terrain) return null;
-  const key = `${state.aim.angle}|${state.aim.power}|${state.wind}|${state.round}|${p.x}|${p.y}`;
+  const key = `${state.aim.angle}|${state.aim.power}|${state.wind}|${state.round}|${p.x}|${p.y}|${state.weapon}`;
   if (state.guideCache && state.guideCache.key === key) return state.guideCache.r;
   const mz = S.muzzle({ x: p.x, y: p.y }, state.aim.angle);
   const v = S.aimToVelocity(state.aim.angle, state.aim.power);
   const tanks = state.players.filter((x) => x.alive).map((x) => ({ id: x.id, x: x.x, y: x.y, alive: true }));
-  const r = S.traceShot(mz.x, mz.y, v.vx, v.vy, state.wind, state.terrain, tanks, state.id);
+  const trace = state.weapon === 'pierce' ? S.tracePierce : state.weapon === 'homing' ? S.traceHoming : S.traceShot;
+  const r = trace(mz.x, mz.y, v.vx, v.vy, state.wind, state.terrain, tanks, state.id);
   state.guideCache = { key, r };
   return r;
+}
+
+function renderWeaponButtons() {
+  const btn = $('btnSpecial');
+  if (state.weaponOffer) {
+    const meta = S.WEAPON_META[state.weaponOffer];
+    btn.textContent = meta.name;
+    btn.title = meta.desc;
+    btn.dataset.weapon = state.weaponOffer;
+    btn.classList.remove('hidden');
+  } else {
+    btn.classList.add('hidden');
+  }
+  document.querySelectorAll('.wbtn').forEach((b) => b.classList.toggle('active', b.dataset.weapon === state.weapon));
 }
 
 function draw(now) {
@@ -325,7 +360,8 @@ function draw(now) {
     ctx.textAlign = 'center';
     ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.55)';
     const tag = (p.locked && state.phase === 'aiming') || (p.moveLocked && state.phase === 'moving') ? ' ✓' : '';
-    const label = p.nick + tag;
+    const teamTag = p.team ? `[${p.team}] ` : '';
+    const label = teamTag + p.nick + tag;
     ctx.strokeText(label, px, py - 54);
     ctx.fillStyle = isMe ? '#ffd43b' : 'rgba(232,237,247,.9)';
     ctx.fillText(label, px, py - 54);
@@ -369,6 +405,20 @@ function draw(now) {
     ctx.fillText(p.kind === 'pit' ? '추락!' : `-${p.dmg}`, p.x, p.y - 56 - k * 26);
     ctx.globalAlpha = 1;
   }
+
+  // 응원 이모지
+  state.emotePopups = state.emotePopups.filter((e) => now - e.t0 < 1600);
+  for (const e of state.emotePopups) {
+    const k = (now - e.t0) / 1600;
+    ctx.globalAlpha = k < 0.8 ? 1 : 1 - (k - 0.8) / 0.2;
+    ctx.font = '30px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(e.emoji, e.x, e.y - 70 - k * 40);
+    ctx.font = '600 11px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(232,237,247,.85)';
+    ctx.fillText(e.nick, e.x, e.y - 46 - k * 40);
+    ctx.globalAlpha = 1;
+  }
 }
 
 /* ------------------------------------------------------------- HUD */
@@ -390,6 +440,7 @@ function updateHud() {
   $('pad').classList.toggle('armed', !!canAim);
   $('padHint').style.display = canAim && !state.dragged ? '' : 'none';
   $('btnFire').disabled = !canAim;
+  document.querySelectorAll('.wbtn').forEach((b) => { b.disabled = !canAim; });
 
   const canMove = state.phase === 'moving' && p && p.alive && !state.moveLocked;
   $('moveTrack').classList.toggle('armed', !!canMove);
@@ -499,9 +550,18 @@ function fire() {
   if ($('btnFire').disabled) return;
   state.locked = true;
   setFireButton(true);
-  send('lock', { angle: state.aim.angle, power: state.aim.power });
+  send('lock', { angle: state.aim.angle, power: state.aim.power, weapon: state.weapon });
 }
 $('btnFire').addEventListener('click', fire);
+
+document.querySelectorAll('.wbtn').forEach((b) => {
+  b.addEventListener('click', () => {
+    if ($('btnFire').disabled || !b.dataset.weapon) return;
+    state.weapon = b.dataset.weapon;
+    state.guideCache = null;
+    renderWeaponButtons();
+  });
+});
 
 /* ------------------------------------------------------------- 이동 입력 */
 
@@ -580,6 +640,17 @@ $('btnAgain').addEventListener('click', () => { send('again', {}); hideOverlay()
 $('setTime').addEventListener('change', (e) => send('settings', { settings: { aimSeconds: Number(e.target.value) } }));
 $('setMoveTime').addEventListener('change', (e) => send('settings', { settings: { moveSeconds: Number(e.target.value) } }));
 $('setGuide').addEventListener('change', (e) => send('settings', { settings: { guide: Number(e.target.value) } }));
+$('setTeams').addEventListener('change', (e) => send('settings', { settings: { teams: e.target.value === '1' } }));
+
+/* ------------------------------------------------------------- 관전 / 응원 이모지 */
+
+const emoteRow = $('emoteRow');
+S.EMOTES.forEach((emoji) => {
+  const b = document.createElement('button');
+  b.textContent = emoji;
+  b.addEventListener('click', () => { if (!b.disabled) send('emote', { emoji }); });
+  emoteRow.appendChild(b);
+});
 
 /* ------------------------------------------------------------- 시작 */
 

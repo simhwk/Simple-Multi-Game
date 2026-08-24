@@ -10,6 +10,7 @@ const PUBLIC = path.join(__dirname, 'public');
 
 const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 8;
+const EMOTE_COOLDOWN_MS = 1200;
 const ANIM_PAD_MS = 1500;      // 포탄 착탄 후 폭발을 보여주는 여유
 const ROUND_GAP_MS = 1200;
 const ROOM_TTL_MS = 30 * 60 * 1000;
@@ -67,7 +68,7 @@ function createRoom() {
     terrain: null,
     deadline: 0,
     timer: null,
-    settings: { aimSeconds: 15, moveSeconds: 8, guide: 1 / 3 },
+    settings: { aimSeconds: 15, moveSeconds: 8, guide: 1 / 3, teams: false },
     lastSeen: Date.now(),
   };
   rooms.set(room.code, room);
@@ -84,12 +85,17 @@ function broadcast(room, type, data) {
   for (const p of room.players) send(p, type, data);
 }
 
+const TEAM_COLOR = { A: '#ff5c5c', B: '#4dabf7' };
+
 function publicPlayers(room) {
   return room.players.map((p, i) => ({
-    id: p.id, nick: p.nick, color: S.COLORS[i % S.COLORS.length],
+    id: p.id, nick: p.nick,
+    color: room.settings.teams && p.team ? TEAM_COLOR[p.team] : S.COLORS[i % S.COLORS.length],
+    team: p.team || null,
     connected: p.connected, host: p.id === room.hostId,
     hp: p.hp, alive: p.alive, wins: p.wins,
-    x: p.x, y: p.y, locked: p.locked, moveLocked: p.moveLocked,   // 남의 조준·이동값은 절대 내보내지 않는다
+    x: p.x, y: p.y, locked: p.locked, moveLocked: p.moveLocked,
+    hasWeapon: !!p.weaponOffer,   // 무엇을 들고 있는지는 비밀, "뭔가 들었다"는 표시만
   }));
 }
 
@@ -118,6 +124,8 @@ function clearTimer(room) {
 
 function placeTanks(room) {
   const ps = room.players.filter((p) => p.connected);
+  // 팀전이면 참가 순서대로 번갈아 A/B에 배정 (자리 자체는 아래에서 무작위로 섞인다)
+  ps.forEach((p, i) => { p.team = room.settings.teams ? (i % 2 === 0 ? 'A' : 'B') : null; });
   const margin = 70;
   const span = (S.W - margin * 2) / ps.length;
   const order = ps.map((p, i) => i);
@@ -138,6 +146,8 @@ function placeTanks(room) {
     p.locked = false;
     p.moveDelta = 0;
     p.moveLocked = false;
+    p.weaponOffer = null;
+    p.weapon = 'basic';
     p.lastImpact = null;
   });
   for (const p of room.players) if (!p.connected) { p.alive = false; p.hp = 0; }
@@ -202,15 +212,24 @@ function startAiming(room) {
   room.wind = crypto.randomInt(-10, 11);
   room.phase = 'aiming';
   room.deadline = Date.now() + room.settings.aimSeconds * 1000;
-  for (const p of room.players) p.locked = false;
 
-  broadcast(room, 'roundStart', {
+  for (const p of room.players) {
+    p.locked = false;
+    p.weapon = 'basic';
+    // 라운드마다 무작위로 1발씩 지급 (안 쓰면 다음 라운드에 새로 바뀐다)
+    p.weaponOffer = p.alive ? S.WEAPONS[crypto.randomInt(S.WEAPONS.length)] : null;
+  }
+
+  const common = {
     round: room.round,
     wind: room.wind,
     deadline: room.deadline,
     terrain: Array.from(room.terrain),
     room: roomState(room),
-  });
+  };
+  // 누가 무슨 무기를 들었는지는 본인만 안다 (조준값과 같은 취급)
+  for (const p of room.players) send(p, 'roundStart', { ...common, weaponOffer: p.weaponOffer });
+
   room.timer = setTimeout(() => resolveRound(room), room.settings.aimSeconds * 1000 + 120);
 }
 
@@ -223,20 +242,42 @@ function resolveRound(room) {
   const tanks = room.players.filter((p) => p.alive).map((p) => ({ id: p.id, x: p.x, y: p.y, alive: p.alive }));
 
   // 1) 모든 포탄을 '발사 전 지형' 기준으로 각각 계산 (순서 무관)
+  //    무기별로 궤적 계산 함수와 데미지 배율이 다르다
   const shots = [];
   let maxFlight = 0;
-  for (const p of shooters) {
-    const m = S.muzzle({ x: p.x, y: p.y }, p.aim.angle);
-    const v = S.aimToVelocity(p.aim.angle, p.aim.power);
-    const r = S.traceShot(m.x, m.y, v.vx, v.vy, room.wind, room.terrain, tanks, p.id);
+  const pushShot = (p, x, y, vx, vy, weapon, r) => {
     shots.push({
-      id: p.id, x: m.x, y: m.y, vx: v.vx, vy: v.vy,
+      id: p.id, x, y, vx, vy, weapon,
       angle: p.aim.angle, power: p.aim.power,
       hit: { x: r.hit.x, y: r.hit.y, type: r.hit.type, id: r.hit.id || null },
       flightTime: r.flightTime,
+      dmgMult: S.WEAPON_DMG_MULT[weapon] || 1,
     });
     maxFlight = Math.max(maxFlight, r.flightTime);
     p.lastImpact = { x: r.hit.x, y: r.hit.y };
+  };
+
+  for (const p of shooters) {
+    const m = S.muzzle({ x: p.x, y: p.y }, p.aim.angle);
+    const v = S.aimToVelocity(p.aim.angle, p.aim.power);
+    const weapon = p.weapon;
+
+    if (weapon === 'shotgun') {
+      // 3발이 조금씩 다른 각도로 동시에 퍼져나간다
+      for (const dv of [-S.SHOTGUN_SPREAD, 0, S.SHOTGUN_SPREAD]) {
+        const r = S.traceShot(m.x, m.y, v.vx + dv, v.vy, room.wind, room.terrain, tanks, p.id);
+        pushShot(p, m.x, m.y, v.vx + dv, v.vy, 'shotgun', r);
+      }
+    } else if (weapon === 'pierce') {
+      const r = S.tracePierce(m.x, m.y, v.vx, v.vy, room.wind, room.terrain, tanks, p.id);
+      pushShot(p, m.x, m.y, v.vx, v.vy, 'pierce', r);
+    } else if (weapon === 'homing') {
+      const r = S.traceHoming(m.x, m.y, v.vx, v.vy, room.wind, room.terrain, tanks, p.id);
+      pushShot(p, m.x, m.y, v.vx, v.vy, 'homing', r);
+    } else {
+      const r = S.traceShot(m.x, m.y, v.vx, v.vy, room.wind, room.terrain, tanks, p.id);
+      pushShot(p, m.x, m.y, v.vx, v.vy, 'basic', r);
+    }
   }
 
   // 2) 폭발 데미지와 넉백을 한꺼번에 적용
@@ -246,7 +287,7 @@ function resolveRound(room) {
       if (!p.alive) continue;
       const dx = p.x - s.hit.x, dy = (p.y - S.TANK_R) - s.hit.y;
       const dist = Math.hypot(dx, dy);
-      const dmg = S.blastDamage(dist);
+      const dmg = Math.round(S.blastDamage(dist) * s.dmgMult);
       if (dmg > 0) {
         p.hp -= dmg;
         const push = (S.KNOCKBACK * (1 - Math.min(1, dist / S.BLAST_OUTER))) * (dx >= 0 ? 1 : -1);
@@ -294,12 +335,28 @@ function resolveRound(room) {
   room.timer = setTimeout(() => continueOrEnd(room, startMoveRound), animMs + ROUND_GAP_MS);
 }
 
-/* 생존자가 1명 이하면 이 판을 끝내고, 아니면 nextFn(다음 단계)으로 이어간다.
-   이동 중 낙사로도, 발사로도 게임이 끝날 수 있어서 두 군데서 같이 쓴다. */
+/* 생존자가 1명 이하면(팀전이면 살아남은 팀이 1개 이하면) 이 판을 끝내고,
+   아니면 nextFn(다음 단계)으로 이어간다. 이동 중 낙사로도, 발사로도 게임이 끝날 수 있어서
+   두 군데서 같이 쓴다. */
 function continueOrEnd(room, nextFn) {
   clearTimer(room);
   const left = alive(room);
-  if (left.length <= 1) {
+
+  if (room.settings.teams) {
+    const groups = [...new Set(left.map((p) => p.team))];
+    if (groups.length <= 1) {
+      room.phase = 'gameover';
+      const winTeam = groups[0] || null;
+      const winners = winTeam ? room.players.filter((p) => p.team === winTeam) : [];
+      for (const p of winners) p.wins += 1;
+      broadcast(room, 'gameOver', {
+        winnerTeam: winTeam,
+        winnerIds: winners.map((p) => p.id),
+        room: roomState(room),
+      });
+      return;
+    }
+  } else if (left.length <= 1) {
     room.phase = 'gameover';
     const winner = left[0] || null;
     if (winner) winner.wins += 1;
@@ -331,6 +388,11 @@ wss.on('connection', (ws) => {
     r.lastSeen = Date.now();
     send(p, 'joined', { id: p.id, token: p.token, code: r.code });
     if (r.terrain) send(p, 'matchStart', { terrain: Array.from(r.terrain), room: roomState(r) });
+    // 조준 단계 중 재접속하면 내 무기 정보를 다시 알려준다 (남에게는 안 보이는 정보라 room 브로드캐스트엔 없다)
+    if (r.phase === 'aiming') send(p, 'roundStart', {
+      round: r.round, wind: r.wind, deadline: r.deadline,
+      terrain: Array.from(r.terrain), room: roomState(r), weaponOffer: p.weaponOffer,
+    });
     pushRoom(r);
   }
 
@@ -341,7 +403,9 @@ wss.on('connection', (ws) => {
       ws: null, connected: true,
       x: 0, y: 0, hp: 100, alive: false, wins: 0,
       aim: { angle: 60, power: 60 }, locked: false,
-      moveDelta: 0, moveLocked: false, lastImpact: null,
+      moveDelta: 0, moveLocked: false, team: null,
+      weaponOffer: null, weapon: 'basic', lastImpact: null,
+      lastEmoteAt: 0,
     };
   }
 
@@ -393,6 +457,7 @@ wss.on('connection', (ws) => {
         if ([10, 15, 20, 25].includes(s.aimSeconds)) room.settings.aimSeconds = s.aimSeconds;
         if ([5, 8, 12].includes(s.moveSeconds)) room.settings.moveSeconds = s.moveSeconds;
         if ([0, 1 / 3, 0.5].includes(s.guide)) room.settings.guide = s.guide;
+        if (typeof s.teams === 'boolean') room.settings.teams = s.teams;
         pushRoom(room);
         break;
       }
@@ -440,12 +505,25 @@ wss.on('connection', (ws) => {
         if (Number.isFinite(a) && Number.isFinite(p)) {
           me.aim = { angle: Math.max(0, Math.min(180, a)), power: Math.max(0, Math.min(100, p)) };
         }
+        // 이번 라운드에 받은 무기가 아니면(=조작) 그냥 기본탄으로 처리
+        me.weapon = msg.weapon === me.weaponOffer ? msg.weapon : 'basic';
         me.locked = true;
         broadcast(room, 'progress', {
           locked: alive(room).filter((x) => x.locked).length,
           total: alive(room).length,
         });
         if (alive(room).every((x) => x.locked)) resolveRound(room);
+        break;
+      }
+
+      case 'emote': {
+        // 탈락해서 관전 중인 사람이 던지는 응원 이모지
+        if (!room || !me || me.alive || !inGame(room)) return;
+        if (!S.EMOTES.includes(msg.emoji)) return;
+        const now = Date.now();
+        if (now - me.lastEmoteAt < EMOTE_COOLDOWN_MS) return;
+        me.lastEmoteAt = now;
+        broadcast(room, 'emote', { id: me.id, nick: me.nick, emoji: msg.emoji, x: me.x, y: me.y });
         break;
       }
 
