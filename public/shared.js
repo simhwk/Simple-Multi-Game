@@ -24,8 +24,6 @@
 
   const FALL_DMG_PER_PX = 0.5;
   const MAX_FALL_DMG = 45;
-  const MAX_MOVE_DIST = 110;   // 이동 단계에서 한 라운드에 갈 수 있는 최대 거리(px)
-
   const COLORS = ['#ff5c5c', '#4dabf7', '#51cf66', '#ffd43b',
                   '#cc5de8', '#ff922b', '#22d3ee', '#f783ac'];
 
@@ -43,6 +41,28 @@
   const HOMING_STEER = 60;       // 유도탄이 적 쪽으로 휘는 가속도(px/s^2)
 
   const EMOTES = ['👍', '😂', '🔥', '😱', '💀', '👏'];   // 탈락자가 던지는 응원 이모지
+
+  /* v1.1 — 실시간 이동 (조준 페이즈 안에서 동작) */
+  const TICK_MS = 50;             // 서버 이동 계산 주기
+  const BROADCAST_MS = 150;       // 위치를 전원에게 알리는 주기
+  const MOVE_SPEED = 200;         // 좌우 이동 속도(px/s)
+  const MOVE_CAP = 150;           // 라운드당 이동 가능 총 거리(px)
+  const CLIFF_BLOCK = 46;         // 인접 컬럼 높이차가 이 이상이면 절벽으로 보고 못 넘어감
+
+  const GRAPPLE_RANGE = 420;      // 훅이 도달할 수 있는 최대 거리(px)
+  const GRAPPLE_REEL_SPEED = 340; // 걸린 지점으로 당겨지는 속도(px/s)
+  const GRAPPLE_STEP = 6;         // 훅 경로를 탐색하는 간격(px)
+
+  const PARACHUTE_BUDGET = 2;         // 라운드당 낙하산 사용 가능 시간(초)
+  const PARACHUTE_FALL_MULT = 0.35;   // 낙하산을 펼친 동안 낙하 데미지 배율
+
+  const MINE_COUNT = 2;           // 판 시작 시 지급되는 지뢰 개수
+  const TERRAFORM_COUNT = 2;      // 판 시작 시 지급되는 지형복구 개수
+  const MINE_RADIUS = 16;         // 밟았다고 판정하는 반경(px)
+  const MINE_ARM_DELAY = 0.4;     // 설치 후 이 시간(초)이 지나야 터짐 (자기 발밑에 놓자마자 안 터지게)
+  const MINE_DMG = 30;            // 문서상 "직격보다 낮고 낙하보다 높게"가 수치상 동시에 성립하지 않아 중간값으로 정함
+  const TERRAFORM_RADIUS = 34;    // 지형을 채우는 반경(px), CARVE_R과 비슷한 크기
+  const TERRAFORM_RAISE = 60;     // 지형복구 한 번에 채워 올리는 높이(px)
 
   function mulberry32(a) {
     return function () {
@@ -206,13 +226,44 @@
     return terrain[ix];
   }
 
+  /* 지형복구: carve()의 반대. 중심에 가까울수록 많이 채워 올린다(구덩이를 메우거나 둔덕을 만듦). */
+  function fillTerrain(terrain, cx, radius, raise) {
+    const x0 = Math.max(0, Math.floor(cx - radius));
+    const x1 = Math.min(W - 1, Math.ceil(cx + radius));
+    const lo = Math.round(H * 0.20);
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - cx;
+      const h = Math.sqrt(Math.max(0, radius * radius - dx * dx));
+      const amt = raise * (h / radius);
+      terrain[x] = Math.max(lo, Math.round(terrain[x] - amt));
+    }
+  }
+
+  /* 그래플링 훅: 중력 없이 직선으로 쏴서 처음 걸리는 지형 지점을 찾는다. 못 찾으면 null. */
+  function grappleAnchor(sx, sy, angle, terrain) {
+    const rad = (angle * Math.PI) / 180;
+    const dx = Math.cos(rad), dy = -Math.sin(rad);
+    for (let d = 12; d <= GRAPPLE_RANGE; d += GRAPPLE_STEP) {
+      const x = sx + dx * d, y = sy + dy * d;
+      if (x < 0 || x >= W || y < 0) continue;
+      if (y > H + 60) return null;
+      const ix = Math.round(x);
+      if (y >= terrain[ix]) return { x: ix, y: terrain[ix] };
+    }
+    return null;
+  }
+
   return {
     W, H, GRAVITY, WIND_ACCEL, DT, MAX_FLIGHT,
     MIN_SPEED, MAX_SPEED, TANK_R,
     BLAST_INNER, BLAST_OUTER, MAX_DMG, CARVE_R, KNOCKBACK,
-    FALL_DMG_PER_PX, MAX_FALL_DMG, MAX_MOVE_DIST, COLORS,
+    FALL_DMG_PER_PX, MAX_FALL_DMG, COLORS,
     WEAPONS, WEAPON_META, WEAPON_DMG_MULT, SHOTGUN_SPREAD, PIERCE_EXTRA_T, HOMING_STEER, EMOTES,
+    TICK_MS, BROADCAST_MS, MOVE_SPEED, MOVE_CAP, CLIFF_BLOCK,
+    GRAPPLE_RANGE, GRAPPLE_REEL_SPEED, GRAPPLE_STEP,
+    PARACHUTE_BUDGET, PARACHUTE_FALL_MULT,
+    MINE_COUNT, TERRAFORM_COUNT, MINE_RADIUS, MINE_ARM_DELAY, MINE_DMG, TERRAFORM_RADIUS, TERRAFORM_RAISE,
     mulberry32, makeTerrain, aimToVelocity, muzzle,
-    traceShot, tracePierce, traceHoming, blastDamage, carve, groundAt,
+    traceShot, tracePierce, traceHoming, blastDamage, carve, fillTerrain, groundAt, grappleAnchor,
   };
 });

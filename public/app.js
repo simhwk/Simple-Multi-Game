@@ -4,14 +4,14 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   ws: null, id: null, token: null, code: null,
-  players: [], phase: 'lobby', terrain: null,
+  players: [], mines: [], phase: 'lobby', terrain: null,
   wind: 0, round: 0, deadline: 0,
-  settings: { aimSeconds: 15, moveSeconds: 8, guide: 1 / 3 },
+  settings: { aimSeconds: 15, guide: 1 / 3, teams: false },
   aim: { angle: 60, power: 60 }, locked: false,
   weaponOffer: null, weapon: 'basic',
-  moveDist: 0, moveLocked: false, moveDragged: false, moveAnim: null,
   anim: null, popups: [], emotePopups: [], myLastImpact: null,
   guideCache: null, connected: false, dragged: false,
+  moveDirHeld: 0, chuteHeld: false,
 };
 
 const me = () => state.players.find((p) => p.id === state.id);
@@ -54,29 +54,36 @@ function handle(m) {
       applyRoom(m.room);
       break;
 
-    case 'moveStart':
-      state.terrain = Int16Array.from(m.terrain);
-      state.round = m.round; state.deadline = m.deadline;
-      state.moveLocked = false; state.moveDist = 0; state.moveDragged = false; state.moveAnim = null;
-      state.popups = [];
-      applyRoom(m.room);
-      hideOverlay();
-      setMoveButton(false);
-      break;
-
-    case 'moveResolve':
-      startMoveAnim(m);
-      break;
-
     case 'roundStart':
       state.terrain = Int16Array.from(m.terrain);
       state.wind = m.wind; state.round = m.round; state.deadline = m.deadline;
       state.locked = false; state.anim = null; state.popups = []; state.dragged = false;
       state.weaponOffer = m.weaponOffer || null; state.weapon = 'basic'; state.guideCache = null;
+      state.moveDirHeld = 0; state.chuteHeld = false;
       applyRoom(m.room);
       hideOverlay();
       setFireButton(false);
       renderWeaponButtons();
+      break;
+
+    // v1.1: AIMING 중 150ms마다 오는 실시간 위치. 다른 필드는 건드리지 않고 병합만 한다.
+    case 'positions':
+      for (const t of m.tanks) {
+        const p = state.players.find((pl) => pl.id === t.id);
+        if (p) Object.assign(p, t);
+      }
+      break;
+
+    case 'mineExplode': {
+      state.mines = state.mines.filter((mine) => mine.id !== m.mineId);
+      const p = state.players.find((x) => x.id === m.victimId);
+      if (p) state.popups.push({ x: m.x, y: p.y, dmg: m.damage, kind: 'mine', t0: performance.now() });
+      break;
+    }
+
+    case 'terrainPatched':
+      state.terrain = Int16Array.from(m.terrain);
+      applyRoom(m.room);
       break;
 
     case 'progress':
@@ -127,6 +134,7 @@ const isHost = () => { const p = me(); return !!(p && p.host); };
 
 function applyRoom(room) {
   state.players = room.players;
+  state.mines = room.mines || [];
   state.phase = room.phase;
   state.settings = room.settings;
   if (room.wind !== undefined) state.wind = room.wind;
@@ -142,13 +150,16 @@ function applyRoom(room) {
     $('myHp').style.width = Math.max(0, p.hp) + '%';
     $('myHp').style.background = p.hp > 55 ? '#51cf66' : p.hp > 25 ? '#ffd43b' : '#ff5c5c';
     $('myHpNum').textContent = Math.max(0, p.hp);
+    $('mineCount').textContent = p.items ? p.items.mineCount : 0;
+    $('terraCount').textContent = p.items ? p.items.terraformCount : 0;
   }
 
-  const inRound = state.phase === 'moving' || state.phase === 'aiming' || state.phase === 'firing';
+  const inRound = state.phase === 'aiming' || state.phase === 'firing';
   const spectating = inRound && p && !p.alive;
   $('specRow').classList.toggle('hidden', !spectating);
-  $('moveRow').classList.toggle('hidden', spectating || state.phase !== 'moving');
-  $('padRow').classList.toggle('hidden', spectating || state.phase === 'moving');
+  $('padRow').classList.toggle('hidden', spectating || state.phase !== 'aiming');
+  // v1.1: 이동 툴바는 조준 패드와 동시에 뜬다(같은 페이즈 안에서 같이 조작)
+  $('moveToolbar').classList.toggle('hidden', spectating || state.phase !== 'aiming');
 }
 
 /* ------------------------------------------------------------- 화면 전환 */
@@ -179,7 +190,6 @@ function renderLobby(room) {
   $('hostBox').classList.toggle('hidden', !host);
   $('btnStart').classList.toggle('hidden', !host);
   $('setTime').value = String(room.settings.aimSeconds);
-  $('setMoveTime').value = String(room.settings.moveSeconds);
   $('setGuide').value = String(room.settings.guide);
   $('setTeams').value = room.settings.teams ? '1' : '0';
   const n = room.players.filter((p) => p.connected).length;
@@ -212,18 +222,6 @@ function startAnim(m) {
     applyRoom(m.room);
     state.anim = null;
   }, maxFlight * 1000 + 500);
-}
-
-function startMoveAnim(m) {
-  state.moveAnim = { t0: performance.now(), dur: m.animMs, moves: m.moves };
-
-  setTimeout(() => {
-    state.popups = m.moves.filter((mv) => mv.dmg > 0).map((mv) => ({
-      x: mv.toX, y: mv.toY, dmg: mv.dmg, kind: 'fall', t0: performance.now(),
-    }));
-    applyRoom(m.room);
-    state.moveAnim = null;
-  }, m.animMs);
 }
 
 /* ------------------------------------------------------------- 렌더링 */
@@ -298,6 +296,14 @@ function draw(now) {
   ctx.fillStyle = g; ctx.fill();
   ctx.strokeStyle = '#6b8f56'; ctx.lineWidth = 2; ctx.stroke();
 
+  // 지뢰 (남의 것도 보임 - 문서 설계상 숨긴 함정이 아니라 견제용)
+  for (const mn of state.mines) {
+    const gy = S.groundAt(state.terrain, mn.x);
+    ctx.fillStyle = mn.armed ? '#ff5c5c' : 'rgba(255,92,92,.4)';
+    ctx.beginPath(); ctx.arc(mn.x, gy - 4, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#1a0d0d'; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+
   // 내 지난 착탄 지점
   if (state.myLastImpact) {
     const { x, y } = state.myLastImpact;
@@ -325,20 +331,29 @@ function draw(now) {
   }
 
   // 탱크
-  const moveT = state.moveAnim ? Math.min(1, (now - state.moveAnim.t0) / state.moveAnim.dur) : 1;
-  const ease = 1 - Math.pow(1 - moveT, 3);
   for (const p of state.players) {
     if (!p.alive) continue;
     const isMe = p.id === state.id;
-    const mv = state.moveAnim && state.moveAnim.moves.find((x) => x.id === p.id);
-    const px = mv ? mv.fromX + (mv.toX - mv.fromX) * ease : p.x;
-    const py = mv ? mv.fromY + (mv.toY - mv.fromY) * ease : p.y;
+    const px = p.x, py = p.y;
+
+    // 그래플링 훅 줄
+    if (p.grappling) {
+      ctx.strokeStyle = 'rgba(255,212,59,.85)'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(px, py - S.TANK_R); ctx.lineTo(p.grappling.x, p.grappling.y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#ffd43b';
+      ctx.beginPath(); ctx.arc(p.grappling.x, p.grappling.y, 4, 0, Math.PI * 2); ctx.fill();
+    }
 
     ctx.fillStyle = p.color;
     ctx.beginPath();
     ctx.arc(px, py - S.TANK_R * 0.6, S.TANK_R, Math.PI, 0);
     ctx.rect(px - S.TANK_R, py - S.TANK_R * 0.6, S.TANK_R * 2, S.TANK_R * 0.6);
     ctx.fill();
+    if (p.parachuteOn) {
+      ctx.strokeStyle = '#ffd43b'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(px, py - S.TANK_R - 14, 10, Math.PI, 0); ctx.stroke();
+    }
 
     // 포신: 내 것만 실제 각도로 보인다
     const ang = isMe ? state.aim.angle : (px < S.W / 2 ? 60 : 120);
@@ -359,7 +374,7 @@ function draw(now) {
     ctx.font = '700 16px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.55)';
-    const tag = (p.locked && state.phase === 'aiming') || (p.moveLocked && state.phase === 'moving') ? ' ✓' : '';
+    const tag = p.locked && state.phase === 'aiming' ? ' ✓' : '';
     const teamTag = p.team ? `[${p.team}] ` : '';
     const label = teamTag + p.nick + tag;
     ctx.strokeText(label, px, py - 54);
@@ -401,8 +416,8 @@ function draw(now) {
     ctx.globalAlpha = 1 - k;
     ctx.font = '800 22px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillStyle = p.kind === 'fall' ? '#ffa94d' : '#ff6b6b';
-    ctx.fillText(p.kind === 'pit' ? '추락!' : `-${p.dmg}`, p.x, p.y - 56 - k * 26);
+    ctx.fillStyle = p.kind === 'fall' ? '#ffa94d' : p.kind === 'mine' ? '#ff922b' : '#ff6b6b';
+    ctx.fillText(p.kind === 'pit' ? '추락!' : p.kind === 'mine' ? `지뢰! -${p.dmg}` : `-${p.dmg}`, p.x, p.y - 56 - k * 26);
     ctx.globalAlpha = 1;
   }
 
@@ -426,27 +441,35 @@ function draw(now) {
 function updateHud() {
   $('roundLabel').textContent = 'R' + state.round;
   const w = state.wind;
-  $('windLabel').textContent = state.phase === 'moving'
-    ? '이동 단계'
-    : (w === 0 ? '바람 없음' : `바람 ${w > 0 ? '▶' : '◀'} ${Math.abs(w)}`);
+  $('windLabel').textContent = w === 0 ? '바람 없음' : `바람 ${w > 0 ? '▶' : '◀'} ${Math.abs(w)}`;
   const left = Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000));
   const lk = $('lockLabel').dataset.locked || '';
-  $('lockLabel').textContent = (state.phase === 'aiming' || state.phase === 'moving')
-    ? `${lk} ${left}초` : (state.phase === 'firing' ? '발사!' : '');
+  $('lockLabel').textContent = state.phase === 'aiming' ? `${lk} ${left}초` : (state.phase === 'firing' ? '발사!' : '');
   $('numAngle').textContent = Math.round(state.aim.angle);
   $('numPower').textContent = Math.round(state.aim.power);
   const p = me();
+  const canAct = state.phase === 'aiming' && p && p.alive && !state.locked && !p.moveStunned;
   const canAim = state.phase === 'aiming' && p && p.alive && !state.locked;
   $('pad').classList.toggle('armed', !!canAim);
   $('padHint').style.display = canAim && !state.dragged ? '' : 'none';
   $('btnFire').disabled = !canAim;
   document.querySelectorAll('.wbtn').forEach((b) => { b.disabled = !canAim; });
 
-  const canMove = state.phase === 'moving' && p && p.alive && !state.moveLocked;
-  $('moveTrack').classList.toggle('armed', !!canMove);
-  $('numMove').textContent = Math.round(state.moveDist);
-  $('btnMove').disabled = !canMove;
-  $('btnStay').disabled = !canMove;
+  // v1.1 이동 툴바 상태
+  $('btnLeft').disabled = !canAct;
+  $('btnRight').disabled = !canAct;
+  $('hookPad').classList.toggle('armed', !!canAct);
+  $('btnChute').disabled = !canAct || !p || p.parachuteBudget <= 0;
+  $('btnMine').disabled = !canAct || !p || !p.items || p.items.mineCount <= 0;
+  $('btnTerra').disabled = !canAct || !p || !p.items || p.items.terraformCount <= 0;
+  $('btnLeft').classList.toggle('on', state.moveDirHeld === -1);
+  $('btnRight').classList.toggle('on', state.moveDirHeld === 1);
+  $('btnChute').classList.toggle('on', state.chuteHeld);
+
+  if (p) {
+    $('moveBudgetBar').style.width = Math.max(0, (p.moveBudget / S.MOVE_CAP) * 100) + '%';
+    $('chuteBudgetBar').style.width = Math.max(0, (p.parachuteBudget / S.PARACHUTE_BUDGET) * 100) + '%';
+  }
 }
 
 function syncKnob() {
@@ -457,17 +480,9 @@ function syncKnob() {
   knob.style.transform = `translate(${(-Math.cos(rad) * k).toFixed(1)}px, ${(Math.sin(rad) * k).toFixed(1)}px)`;
 }
 
-function syncMoveKnob() {
-  const r = moveTrack.getBoundingClientRect();
-  const R = r.width / 2 - 20;
-  const kx = (state.moveDist / S.MAX_MOVE_DIST) * R;
-  moveKnob.style.transform = `translate(calc(-50% + ${kx.toFixed(1)}px), -50%)`;
-}
-
 function loop(now) {
   draw(now); updateHud();
   if (!dragging) syncKnob();
-  if (!moveDragging) syncMoveKnob();
   requestAnimationFrame(loop);
 }
 
@@ -517,28 +532,13 @@ document.querySelectorAll('[data-adj]').forEach((b) => {
   });
 });
 
-window.addEventListener('keydown', (e) => {
-  if ($('game').classList.contains('hidden')) return;
-  const step = e.shiftKey ? 5 : 1;
-
-  if (state.phase === 'moving') {
-    if (e.key === 'ArrowLeft') state.moveDist = Math.max(-S.MAX_MOVE_DIST, state.moveDist - step * 4);
-    else if (e.key === 'ArrowRight') state.moveDist = Math.min(S.MAX_MOVE_DIST, state.moveDist + step * 4);
-    else if (e.key === ' ') { confirmMove(); return; }
-    else return;
-    e.preventDefault();
-    sendMove();
-    return;
-  }
-
-  if (e.key === 'ArrowLeft') state.aim.angle = Math.min(180, state.aim.angle + step);
-  else if (e.key === 'ArrowRight') state.aim.angle = Math.max(0, state.aim.angle - step);
-  else if (e.key === 'ArrowUp') state.aim.power = Math.min(100, state.aim.power + step);
-  else if (e.key === 'ArrowDown') state.aim.power = Math.max(0, state.aim.power - step);
-  else if (e.key === ' ') { fire(); return; }
-  else return;
-  e.preventDefault();
-  sendAim();
+document.querySelectorAll('.wbtn').forEach((b) => {
+  b.addEventListener('click', () => {
+    if ($('btnFire').disabled || !b.dataset.weapon) return;
+    state.weapon = b.dataset.weapon;
+    state.guideCache = null;
+    renderWeaponButtons();
+  });
 });
 
 function setFireButton(done) {
@@ -554,54 +554,108 @@ function fire() {
 }
 $('btnFire').addEventListener('click', fire);
 
-document.querySelectorAll('.wbtn').forEach((b) => {
-  b.addEventListener('click', () => {
-    if ($('btnFire').disabled || !b.dataset.weapon) return;
-    state.weapon = b.dataset.weapon;
-    state.guideCache = null;
-    renderWeaponButtons();
-  });
+/* ------------------------------------------------------------- v1.1 실시간 이동 입력 */
+
+function setMoveDir(d) {
+  if (state.moveDirHeld === d) return;
+  state.moveDirHeld = d;
+  send('moveInput', { dir: d });
+}
+
+function bindHold(el, onDown, onUp) {
+  el.addEventListener('pointerdown', (e) => { if (el.disabled) return; el.setPointerCapture(e.pointerId); onDown(); e.preventDefault(); });
+  el.addEventListener('pointerup', onUp);
+  el.addEventListener('pointercancel', onUp);
+  el.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') onUp(); });
+}
+
+bindHold($('btnLeft'), () => setMoveDir(-1), () => { if (state.moveDirHeld === -1) setMoveDir(0); });
+bindHold($('btnRight'), () => setMoveDir(1), () => { if (state.moveDirHeld === 1) setMoveDir(0); });
+
+bindHold($('btnChute'),
+  () => { state.chuteHeld = true; send('parachute', { on: true }); },
+  () => { if (state.chuteHeld) { state.chuteHeld = false; send('parachute', { on: false }); } });
+
+$('btnMine').addEventListener('click', () => {
+  if ($('btnMine').disabled) return;
+  const p = me();
+  if (p) send('placeMine', { x: p.x });
+});
+$('btnTerra').addEventListener('click', () => {
+  if ($('btnTerra').disabled) return;
+  const p = me();
+  if (p) send('useTerraform', { x: p.x });
 });
 
-/* ------------------------------------------------------------- 이동 입력 */
+// 좌우 이동은 방향키를 누르고 있는 동안만 이동하도록 keydown/keyup을 함께 본다
+const heldKeys = new Set();
+window.addEventListener('keydown', (e) => {
+  if ($('game').classList.contains('hidden')) return;
+  if (heldKeys.has(e.key)) { if (e.key === ' ') e.preventDefault(); return; }
+  heldKeys.add(e.key);
+  const step = e.shiftKey ? 5 : 1;
 
-const moveTrack = $('moveTrack'), moveKnob = $('moveKnob');
-let moveDragging = false;
-
-function movePoint(e) {
-  const r = moveTrack.getBoundingClientRect();
-  const R = r.width / 2 - 20;
-  const dx = Math.max(-R, Math.min(R, e.clientX - (r.left + r.width / 2)));
-  state.moveDist = Math.round((dx / R) * S.MAX_MOVE_DIST);
-  moveKnob.style.transform = `translate(calc(-50% + ${dx.toFixed(1)}px), -50%)`;
-  state.moveDragged = true;
-  sendMove();
-}
-
-function sendMove() { send('move', { dist: state.moveDist }); }
-
-moveTrack.addEventListener('pointerdown', (e) => {
-  if ($('btnMove').disabled) return;
-  moveDragging = true; moveTrack.setPointerCapture(e.pointerId); movePoint(e); e.preventDefault();
+  if (e.key === 'ArrowLeft') { setMoveDir(-1); e.preventDefault(); return; }
+  if (e.key === 'ArrowRight') { setMoveDir(1); e.preventDefault(); return; }
+  if (e.key === 'ArrowUp') { state.aim.power = Math.min(100, state.aim.power + step); sendAim(); e.preventDefault(); return; }
+  if (e.key === 'ArrowDown') { state.aim.power = Math.max(0, state.aim.power - step); sendAim(); e.preventDefault(); return; }
+  if (e.key === 'a' || e.key === 'A') { state.aim.angle = Math.min(180, state.aim.angle + step); sendAim(); return; }
+  if (e.key === 'd' || e.key === 'D') { state.aim.angle = Math.max(0, state.aim.angle - step); sendAim(); return; }
+  if (e.key === ' ') { fire(); e.preventDefault(); return; }
+  if (e.key === 'g' || e.key === 'G') { fireGrapple(true); return; }
+  if (e.key === 'f' || e.key === 'F') { state.chuteHeld = true; send('parachute', { on: true }); return; }
 });
-moveTrack.addEventListener('pointermove', (e) => { if (moveDragging) { movePoint(e); e.preventDefault(); } });
-moveTrack.addEventListener('pointerup', () => { moveDragging = false; });
-moveTrack.addEventListener('pointercancel', () => { moveDragging = false; });
+window.addEventListener('keyup', (e) => {
+  heldKeys.delete(e.key);
+  if (e.key === 'ArrowLeft' && state.moveDirHeld === -1) setMoveDir(0);
+  if (e.key === 'ArrowRight' && state.moveDirHeld === 1) setMoveDir(0);
+  if ((e.key === 'f' || e.key === 'F') && state.chuteHeld) { state.chuteHeld = false; send('parachute', { on: false }); }
+});
 
-function setMoveButton(done) {
-  $('btnMove').classList.toggle('done', done);
-  $('btnMove').textContent = done ? '대기 중…' : '이동 확정';
+/* ------------------------------------------------------------- v1.1 그래플링 훅 */
+
+const hookPad = $('hookPad'), hookKnob = $('hookKnob');
+let hookDown = false, hookStart = null, hookMoved = false;
+
+function fireGrapple(auto) {
+  if ($('hookPad').classList.contains('armed') === false) return;
+  send('grappleShot', { auto: true });
 }
 
-function confirmMove(dist) {
-  if ($('btnMove').disabled) return;
-  if (dist !== undefined) state.moveDist = dist;
-  state.moveLocked = true;
-  setMoveButton(true);
-  send('lockMove', { dist: state.moveDist });
+function hookPoint(e) {
+  const r = hookPad.getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const dx = e.clientX - cx, dy = e.clientY - cy;
+  const dist = Math.hypot(dx, dy);
+  if (dist > 10) hookMoved = true;
+  const R = r.width / 2 - 4;
+  const cl = Math.min(1, dist / R);
+  const kx = (dx / (dist || 1)) * cl * R, ky = (dy / (dist || 1)) * cl * R;
+  hookKnob.style.transform = `translate(${kx}px, ${ky}px)`;
+  return { dx, dy, dist };
 }
-$('btnMove').addEventListener('click', () => confirmMove());
-$('btnStay').addEventListener('click', () => confirmMove(0));
+
+hookPad.addEventListener('pointerdown', (e) => {
+  if (!hookPad.classList.contains('armed')) return;
+  hookDown = true; hookMoved = false; hookStart = { x: e.clientX, y: e.clientY };
+  hookPad.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+hookPad.addEventListener('pointermove', (e) => { if (hookDown) { hookPoint(e); e.preventDefault(); } });
+hookPad.addEventListener('pointerup', (e) => {
+  if (!hookDown) return;
+  hookDown = false;
+  if (!hookMoved) {
+    send('grappleShot', { auto: true });
+  } else {
+    const dx = e.clientX - hookStart.x, dy = e.clientY - hookStart.y;
+    let ang = (Math.atan2(dy, -dx) * 180) / Math.PI;
+    if (ang < 0) ang = -dx > 0 ? 0 : 180;
+    send('grappleShot', { angle: Math.max(0, Math.min(180, ang)) });
+  }
+  hookKnob.style.transform = 'translate(0,0)';
+});
+hookPad.addEventListener('pointercancel', () => { hookDown = false; hookKnob.style.transform = 'translate(0,0)'; });
 
 /* ------------------------------------------------------------- 홈 / 로비 버튼 */
 
@@ -638,7 +692,6 @@ $('btnStart').addEventListener('click', () => send('start', {}));
 $('btnAgain').addEventListener('click', () => { send('again', {}); hideOverlay(); });
 
 $('setTime').addEventListener('change', (e) => send('settings', { settings: { aimSeconds: Number(e.target.value) } }));
-$('setMoveTime').addEventListener('change', (e) => send('settings', { settings: { moveSeconds: Number(e.target.value) } }));
 $('setGuide').addEventListener('change', (e) => send('settings', { settings: { guide: Number(e.target.value) } }));
 $('setTeams').addEventListener('change', (e) => send('settings', { settings: { teams: e.target.value === '1' } }));
 

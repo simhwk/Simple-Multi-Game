@@ -65,21 +65,36 @@ select { padding: 10px; border-radius: 10px; border: 1px solid #2d3956; backgrou
 .hpwrap { flex: 1; height: 8px; background: #0e1524; border-radius: 99px; overflow: hidden; }
 .hp { height: 100%; width: 100%; background: #51cf66; transition: width .25s; }
 
-.padrow, .moverow { display: flex; gap: 14px; align-items: center; }
+.padrow { display: flex; gap: 14px; align-items: center; }
 
-#moveTrack {
-  position: relative; flex: 0 0 132px; width: 132px; height: 56px; border-radius: 16px;
-  background: #141b2c; border: 2px solid #2d3956; touch-action: none; overflow: hidden;
+/* ---------- v1.1 실시간 이동 툴바 ---------- */
+.movetoolbar { margin-bottom: 10px; }
+.mtGauges { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 11px; color: #8a97b1; }
+.mtLabel { flex: 0 0 auto; }
+.mtGauge { flex: 1; height: 6px; background: #0e1524; border-radius: 99px; overflow: hidden; border: 1px solid #232e46; }
+.mtGauge.small { flex: 0 0 100%; }
+.mtFill { height: 100%; width: 100%; background: #4dabf7; transition: width .1s linear; }
+.mtFill.chute { background: #ffd43b; }
+.mtRow { display: flex; align-items: center; gap: 6px; }
+.mtBtn {
+  flex: 1; padding: 10px 2px; font-size: 20px; border-radius: 12px; position: relative;
+  display: flex; align-items: center; justify-content: center; gap: 2px; min-width: 0;
 }
-#moveTrack.armed { border-color: #4dabf7; }
-#moveMid { position: absolute; left: 50%; top: 8px; bottom: 8px; width: 2px; background: #2d3956; transform: translateX(-50%); }
-#moveKnob {
-  position: absolute; top: 50%; left: 50%; width: 30px; height: 30px; border-radius: 10px;
-  background: #2f6fed; box-shadow: 0 0 0 4px rgba(47,111,237,.22); pointer-events: none;
-  transform: translate(-50%, -50%);
+.mtBtn.on { background: #2f6fed; border-color: #2f6fed; }
+.mtBtn b { font-size: 11px; font-weight: 700; color: #ffd43b; }
+#btnLeft, #btnRight { flex: 0 0 44px; font-size: 18px; }
+.hookpad {
+  position: relative; flex: 0 0 62px; width: 62px; height: 62px; border-radius: 50%;
+  background: radial-gradient(circle, #1b2438 0%, #141b2c 70%); border: 2px solid #2d3956;
+  touch-action: none; display: flex; align-items: center; justify-content: center;
 }
-.moverow .nums { gap: 7px; }
-#btnStay { padding: 9px; font-size: 12px; }
+.hookpad.armed { border-color: #ffd43b; }
+#hookKnob {
+  position: absolute; width: 18px; height: 18px; border-radius: 50%;
+  background: #ffd43b; box-shadow: 0 0 0 3px rgba(255,212,59,.22); pointer-events: none;
+}
+#hookHint { font-size: 8px; line-height: 1.2; color: #66738d; text-align: center; pointer-events: none; }
+
 #pad {
   position: relative; flex: 0 0 132px; width: 132px; height: 132px; border-radius: 50%;
   background: radial-gradient(circle, #1b2438 0%, #141b2c 70%); border: 2px solid #2d3956;

@@ -35,13 +35,6 @@
     <div id="playerList" class="players"></div>
 
     <div id="hostBox" class="settings hidden">
-      <label>이동 시간
-        <select id="setMoveTime">
-          <option value="5">5초</option>
-          <option value="8" selected>8초</option>
-          <option value="12">12초</option>
-        </select>
-      </label>
       <label>조준 시간
         <select id="setTime">
           <option value="10">10초</option>
@@ -92,15 +85,18 @@
       <div id="emoteRow" class="emoterow"></div>
     </div>
 
-    <div id="moveRow" class="moverow hidden">
-      <div id="moveTrack">
-        <div id="moveMid"></div>
-        <div id="moveKnob"></div>
+    <div id="moveToolbar" class="movetoolbar hidden">
+      <div class="mtGauges">
+        <span class="mtLabel">이동</span><div class="mtGauge"><div id="moveBudgetBar" class="mtFill"></div></div>
+        <span class="mtLabel">🪂</span><div class="mtGauge"><div id="chuteBudgetBar" class="mtFill chute"></div></div>
       </div>
-      <div class="nums">
-        <div class="numrow"><span>이동 거리 <b id="numMove">0</b>px</span></div>
-        <button id="btnMove" class="primary">이동 확정</button>
-        <button id="btnStay" class="ghost">제자리에 있기</button>
+      <div class="mtRow">
+        <button id="btnLeft" class="mtBtn">◀</button>
+        <div id="hookPad" class="hookpad"><div id="hookKnob"></div><span id="hookHint">탭:자동<br>홀드:조준</span></div>
+        <button id="btnRight" class="mtBtn">▶</button>
+        <button id="btnChute" class="mtBtn">🪂</button>
+        <button id="btnMine" class="mtBtn">💣<b id="mineCount">2</b></button>
+        <button id="btnTerra" class="mtBtn">⛏<b id="terraCount">2</b></button>
       </div>
     </div>
 
