@@ -35,6 +35,13 @@
     <div id="playerList" class="players"></div>
 
     <div id="hostBox" class="settings hidden">
+      <label>이동 시간
+        <select id="setMoveTime">
+          <option value="5">5초</option>
+          <option value="8" selected>8초</option>
+          <option value="12">12초</option>
+        </select>
+      </label>
       <label>조준 시간
         <select id="setTime">
           <option value="10">10초</option>
@@ -74,7 +81,19 @@
       <span id="myHpNum">100</span>
     </div>
 
-    <div class="padrow">
+    <div id="moveRow" class="moverow hidden">
+      <div id="moveTrack">
+        <div id="moveMid"></div>
+        <div id="moveKnob"></div>
+      </div>
+      <div class="nums">
+        <div class="numrow"><span>이동 거리 <b id="numMove">0</b>px</span></div>
+        <button id="btnMove" class="primary">이동 확정</button>
+        <button id="btnStay" class="ghost">제자리에 있기</button>
+      </div>
+    </div>
+
+    <div id="padRow" class="padrow">
       <div id="pad"><div id="knob"></div><div id="padHint">당겨서 조준</div></div>
       <div class="nums">
         <div class="numrow"><button data-adj="a-1">−</button><span>각도 <b id="numAngle">60</b>°</span><button data-adj="a+1">＋</button></div>

@@ -65,7 +65,21 @@ select { padding: 10px; border-radius: 10px; border: 1px solid #2d3956; backgrou
 .hpwrap { flex: 1; height: 8px; background: #0e1524; border-radius: 99px; overflow: hidden; }
 .hp { height: 100%; width: 100%; background: #51cf66; transition: width .25s; }
 
-.padrow { display: flex; gap: 14px; align-items: center; }
+.padrow, .moverow { display: flex; gap: 14px; align-items: center; }
+
+#moveTrack {
+  position: relative; flex: 0 0 132px; width: 132px; height: 56px; border-radius: 16px;
+  background: #141b2c; border: 2px solid #2d3956; touch-action: none; overflow: hidden;
+}
+#moveTrack.armed { border-color: #4dabf7; }
+#moveMid { position: absolute; left: 50%; top: 8px; bottom: 8px; width: 2px; background: #2d3956; transform: translateX(-50%); }
+#moveKnob {
+  position: absolute; top: 50%; left: 50%; width: 30px; height: 30px; border-radius: 10px;
+  background: #2f6fed; box-shadow: 0 0 0 4px rgba(47,111,237,.22); pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+.moverow .nums { gap: 7px; }
+#btnStay { padding: 9px; font-size: 12px; }
 #pad {
   position: relative; flex: 0 0 132px; width: 132px; height: 132px; border-radius: 50%;
   background: radial-gradient(circle, #1b2438 0%, #141b2c 70%); border: 2px solid #2d3956;

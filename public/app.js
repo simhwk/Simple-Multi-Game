@@ -6,8 +6,9 @@ const state = {
   ws: null, id: null, token: null, code: null,
   players: [], phase: 'lobby', terrain: null,
   wind: 0, round: 0, deadline: 0,
-  settings: { aimSeconds: 15, guide: 1 / 3 },
+  settings: { aimSeconds: 15, moveSeconds: 8, guide: 1 / 3 },
   aim: { angle: 60, power: 60 }, locked: false,
+  moveDist: 0, moveLocked: false, moveDragged: false, moveAnim: null,
   anim: null, popups: [], myLastImpact: null,
   guideCache: null, connected: false, dragged: false,
 };
@@ -50,6 +51,20 @@ function handle(m) {
       state.terrain = Int16Array.from(m.terrain);
       state.myLastImpact = null;
       applyRoom(m.room);
+      break;
+
+    case 'moveStart':
+      state.terrain = Int16Array.from(m.terrain);
+      state.round = m.round; state.deadline = m.deadline;
+      state.moveLocked = false; state.moveDist = 0; state.moveDragged = false; state.moveAnim = null;
+      state.popups = [];
+      applyRoom(m.room);
+      hideOverlay();
+      setMoveButton(false);
+      break;
+
+    case 'moveResolve':
+      startMoveAnim(m);
       break;
 
     case 'roundStart':
@@ -113,6 +128,9 @@ function applyRoom(room) {
     $('myHp').style.background = p.hp > 55 ? '#51cf66' : p.hp > 25 ? '#ffd43b' : '#ff5c5c';
     $('myHpNum').textContent = Math.max(0, p.hp);
   }
+
+  $('moveRow').classList.toggle('hidden', state.phase !== 'moving');
+  $('padRow').classList.toggle('hidden', state.phase === 'moving');
 }
 
 /* ------------------------------------------------------------- 화면 전환 */
@@ -143,6 +161,7 @@ function renderLobby(room) {
   $('hostBox').classList.toggle('hidden', !host);
   $('btnStart').classList.toggle('hidden', !host);
   $('setTime').value = String(room.settings.aimSeconds);
+  $('setMoveTime').value = String(room.settings.moveSeconds);
   $('setGuide').value = String(room.settings.guide);
   const n = room.players.filter((p) => p.connected).length;
   $('btnStart').disabled = n < 2;
@@ -173,6 +192,18 @@ function startAnim(m) {
     applyRoom(m.room);
     state.anim = null;
   }, maxFlight * 1000 + 500);
+}
+
+function startMoveAnim(m) {
+  state.moveAnim = { t0: performance.now(), dur: m.animMs, moves: m.moves };
+
+  setTimeout(() => {
+    state.popups = m.moves.filter((mv) => mv.dmg > 0).map((mv) => ({
+      x: mv.toX, y: mv.toY, dmg: mv.dmg, kind: 'fall', t0: performance.now(),
+    }));
+    applyRoom(m.room);
+    state.moveAnim = null;
+  }, m.animMs);
 }
 
 /* ------------------------------------------------------------- 렌더링 */
@@ -259,38 +290,45 @@ function draw(now) {
   }
 
   // 탱크
+  const moveT = state.moveAnim ? Math.min(1, (now - state.moveAnim.t0) / state.moveAnim.dur) : 1;
+  const ease = 1 - Math.pow(1 - moveT, 3);
   for (const p of state.players) {
     if (!p.alive) continue;
     const isMe = p.id === state.id;
+    const mv = state.moveAnim && state.moveAnim.moves.find((x) => x.id === p.id);
+    const px = mv ? mv.fromX + (mv.toX - mv.fromX) * ease : p.x;
+    const py = mv ? mv.fromY + (mv.toY - mv.fromY) * ease : p.y;
+
     ctx.fillStyle = p.color;
     ctx.beginPath();
-    ctx.arc(p.x, p.y - S.TANK_R * 0.6, S.TANK_R, Math.PI, 0);
-    ctx.rect(p.x - S.TANK_R, p.y - S.TANK_R * 0.6, S.TANK_R * 2, S.TANK_R * 0.6);
+    ctx.arc(px, py - S.TANK_R * 0.6, S.TANK_R, Math.PI, 0);
+    ctx.rect(px - S.TANK_R, py - S.TANK_R * 0.6, S.TANK_R * 2, S.TANK_R * 0.6);
     ctx.fill();
 
     // 포신: 내 것만 실제 각도로 보인다
-    const ang = isMe ? state.aim.angle : (p.x < S.W / 2 ? 60 : 120);
+    const ang = isMe ? state.aim.angle : (px < S.W / 2 ? 60 : 120);
     const rad = (ang * Math.PI) / 180;
     ctx.strokeStyle = isMe ? '#fff' : 'rgba(255,255,255,.45)';
     ctx.lineWidth = 5; ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(p.x, p.y - S.TANK_R - 2);
-    ctx.lineTo(p.x + Math.cos(rad) * 26, p.y - S.TANK_R - 2 - Math.sin(rad) * 26);
+    ctx.moveTo(px, py - S.TANK_R - 2);
+    ctx.lineTo(px + Math.cos(rad) * 26, py - S.TANK_R - 2 - Math.sin(rad) * 26);
     ctx.stroke();
 
     // 체력바 + 이름
     const bw = 46;
     ctx.fillStyle = 'rgba(0,0,0,.5)';
-    ctx.fillRect(p.x - bw / 2, p.y - 46, bw, 7);
+    ctx.fillRect(px - bw / 2, py - 46, bw, 7);
     ctx.fillStyle = p.hp > 55 ? '#51cf66' : p.hp > 25 ? '#ffd43b' : '#ff5c5c';
-    ctx.fillRect(p.x - bw / 2, p.y - 46, bw * Math.max(0, p.hp) / 100, 7);
+    ctx.fillRect(px - bw / 2, py - 46, bw * Math.max(0, p.hp) / 100, 7);
     ctx.font = '700 16px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.55)';
-    const label = p.nick + (p.locked && state.phase === 'aiming' ? ' ✓' : '');
-    ctx.strokeText(label, p.x, p.y - 54);
+    const tag = (p.locked && state.phase === 'aiming') || (p.moveLocked && state.phase === 'moving') ? ' ✓' : '';
+    const label = p.nick + tag;
+    ctx.strokeText(label, px, py - 54);
     ctx.fillStyle = isMe ? '#ffd43b' : 'rgba(232,237,247,.9)';
-    ctx.fillText(label, p.x, p.y - 54);
+    ctx.fillText(label, px, py - 54);
   }
 
   // 포탄 + 폭발
@@ -338,10 +376,13 @@ function draw(now) {
 function updateHud() {
   $('roundLabel').textContent = 'R' + state.round;
   const w = state.wind;
-  $('windLabel').textContent = w === 0 ? '바람 없음' : `바람 ${w > 0 ? '▶' : '◀'} ${Math.abs(w)}`;
+  $('windLabel').textContent = state.phase === 'moving'
+    ? '이동 단계'
+    : (w === 0 ? '바람 없음' : `바람 ${w > 0 ? '▶' : '◀'} ${Math.abs(w)}`);
   const left = Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000));
   const lk = $('lockLabel').dataset.locked || '';
-  $('lockLabel').textContent = state.phase === 'aiming' ? `${lk} ${left}초` : (state.phase === 'firing' ? '발사!' : '');
+  $('lockLabel').textContent = (state.phase === 'aiming' || state.phase === 'moving')
+    ? `${lk} ${left}초` : (state.phase === 'firing' ? '발사!' : '');
   $('numAngle').textContent = Math.round(state.aim.angle);
   $('numPower').textContent = Math.round(state.aim.power);
   const p = me();
@@ -349,6 +390,12 @@ function updateHud() {
   $('pad').classList.toggle('armed', !!canAim);
   $('padHint').style.display = canAim && !state.dragged ? '' : 'none';
   $('btnFire').disabled = !canAim;
+
+  const canMove = state.phase === 'moving' && p && p.alive && !state.moveLocked;
+  $('moveTrack').classList.toggle('armed', !!canMove);
+  $('numMove').textContent = Math.round(state.moveDist);
+  $('btnMove').disabled = !canMove;
+  $('btnStay').disabled = !canMove;
 }
 
 function syncKnob() {
@@ -359,7 +406,19 @@ function syncKnob() {
   knob.style.transform = `translate(${(-Math.cos(rad) * k).toFixed(1)}px, ${(Math.sin(rad) * k).toFixed(1)}px)`;
 }
 
-function loop(now) { draw(now); updateHud(); if (!dragging) syncKnob(); requestAnimationFrame(loop); }
+function syncMoveKnob() {
+  const r = moveTrack.getBoundingClientRect();
+  const R = r.width / 2 - 20;
+  const kx = (state.moveDist / S.MAX_MOVE_DIST) * R;
+  moveKnob.style.transform = `translate(calc(-50% + ${kx.toFixed(1)}px), -50%)`;
+}
+
+function loop(now) {
+  draw(now); updateHud();
+  if (!dragging) syncKnob();
+  if (!moveDragging) syncMoveKnob();
+  requestAnimationFrame(loop);
+}
 
 /* ------------------------------------------------------------- 조준 입력 */
 
@@ -410,6 +469,17 @@ document.querySelectorAll('[data-adj]').forEach((b) => {
 window.addEventListener('keydown', (e) => {
   if ($('game').classList.contains('hidden')) return;
   const step = e.shiftKey ? 5 : 1;
+
+  if (state.phase === 'moving') {
+    if (e.key === 'ArrowLeft') state.moveDist = Math.max(-S.MAX_MOVE_DIST, state.moveDist - step * 4);
+    else if (e.key === 'ArrowRight') state.moveDist = Math.min(S.MAX_MOVE_DIST, state.moveDist + step * 4);
+    else if (e.key === ' ') { confirmMove(); return; }
+    else return;
+    e.preventDefault();
+    sendMove();
+    return;
+  }
+
   if (e.key === 'ArrowLeft') state.aim.angle = Math.min(180, state.aim.angle + step);
   else if (e.key === 'ArrowRight') state.aim.angle = Math.max(0, state.aim.angle - step);
   else if (e.key === 'ArrowUp') state.aim.power = Math.min(100, state.aim.power + step);
@@ -432,6 +502,46 @@ function fire() {
   send('lock', { angle: state.aim.angle, power: state.aim.power });
 }
 $('btnFire').addEventListener('click', fire);
+
+/* ------------------------------------------------------------- 이동 입력 */
+
+const moveTrack = $('moveTrack'), moveKnob = $('moveKnob');
+let moveDragging = false;
+
+function movePoint(e) {
+  const r = moveTrack.getBoundingClientRect();
+  const R = r.width / 2 - 20;
+  const dx = Math.max(-R, Math.min(R, e.clientX - (r.left + r.width / 2)));
+  state.moveDist = Math.round((dx / R) * S.MAX_MOVE_DIST);
+  moveKnob.style.transform = `translate(calc(-50% + ${dx.toFixed(1)}px), -50%)`;
+  state.moveDragged = true;
+  sendMove();
+}
+
+function sendMove() { send('move', { dist: state.moveDist }); }
+
+moveTrack.addEventListener('pointerdown', (e) => {
+  if ($('btnMove').disabled) return;
+  moveDragging = true; moveTrack.setPointerCapture(e.pointerId); movePoint(e); e.preventDefault();
+});
+moveTrack.addEventListener('pointermove', (e) => { if (moveDragging) { movePoint(e); e.preventDefault(); } });
+moveTrack.addEventListener('pointerup', () => { moveDragging = false; });
+moveTrack.addEventListener('pointercancel', () => { moveDragging = false; });
+
+function setMoveButton(done) {
+  $('btnMove').classList.toggle('done', done);
+  $('btnMove').textContent = done ? '대기 중…' : '이동 확정';
+}
+
+function confirmMove(dist) {
+  if ($('btnMove').disabled) return;
+  if (dist !== undefined) state.moveDist = dist;
+  state.moveLocked = true;
+  setMoveButton(true);
+  send('lockMove', { dist: state.moveDist });
+}
+$('btnMove').addEventListener('click', () => confirmMove());
+$('btnStay').addEventListener('click', () => confirmMove(0));
 
 /* ------------------------------------------------------------- 홈 / 로비 버튼 */
 
@@ -468,6 +578,7 @@ $('btnStart').addEventListener('click', () => send('start', {}));
 $('btnAgain').addEventListener('click', () => { send('again', {}); hideOverlay(); });
 
 $('setTime').addEventListener('change', (e) => send('settings', { settings: { aimSeconds: Number(e.target.value) } }));
+$('setMoveTime').addEventListener('change', (e) => send('settings', { settings: { moveSeconds: Number(e.target.value) } }));
 $('setGuide').addEventListener('change', (e) => send('settings', { settings: { guide: Number(e.target.value) } }));
 
 /* ------------------------------------------------------------- 시작 */

@@ -24,6 +24,7 @@
 
   const FALL_DMG_PER_PX = 0.5;
   const MAX_FALL_DMG = 45;
+  const MAX_MOVE_DIST = 110;   // 이동 단계에서 한 라운드에 갈 수 있는 최대 거리(px)
 
   const COLORS = ['#ff5c5c', '#4dabf7', '#51cf66', '#ffd43b',
                   '#cc5de8', '#ff922b', '#22d3ee', '#f783ac'];
@@ -144,7 +145,7 @@
     W, H, GRAVITY, WIND_ACCEL, DT, MAX_FLIGHT,
     MIN_SPEED, MAX_SPEED, TANK_R,
     BLAST_INNER, BLAST_OUTER, MAX_DMG, CARVE_R, KNOCKBACK,
-    FALL_DMG_PER_PX, MAX_FALL_DMG, COLORS,
+    FALL_DMG_PER_PX, MAX_FALL_DMG, MAX_MOVE_DIST, COLORS,
     mulberry32, makeTerrain, aimToVelocity, muzzle,
     traceShot, blastDamage, carve, groundAt,
   };

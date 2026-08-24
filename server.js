@@ -67,7 +67,7 @@ function createRoom() {
     terrain: null,
     deadline: 0,
     timer: null,
-    settings: { aimSeconds: 15, guide: 1 / 3 },
+    settings: { aimSeconds: 15, moveSeconds: 8, guide: 1 / 3 },
     lastSeen: Date.now(),
   };
   rooms.set(room.code, room);
@@ -89,7 +89,7 @@ function publicPlayers(room) {
     id: p.id, nick: p.nick, color: S.COLORS[i % S.COLORS.length],
     connected: p.connected, host: p.id === room.hostId,
     hp: p.hp, alive: p.alive, wins: p.wins,
-    x: p.x, y: p.y, locked: p.locked,   // 남의 조준값은 절대 내보내지 않는다
+    x: p.x, y: p.y, locked: p.locked, moveLocked: p.moveLocked,   // 남의 조준·이동값은 절대 내보내지 않는다
   }));
 }
 
@@ -136,6 +136,8 @@ function placeTanks(room) {
     p.alive = true;
     p.aim = { angle: p.x < S.W / 2 ? 55 : 125, power: 60 };
     p.locked = false;
+    p.moveDelta = 0;
+    p.moveLocked = false;
     p.lastImpact = null;
   });
   for (const p of room.players) if (!p.connected) { p.alive = false; p.hp = 0; }
@@ -150,12 +152,53 @@ function startMatch(room) {
     terrain: Array.from(room.terrain),
     room: roomState(room),
   });
-  startAiming(room);
+  startMoveRound(room);
+}
+
+/* 라운드마다: 이동(선택) -> 조준 -> 발사. 라운드 번호는 이동 단계에서 한 번만 올린다. */
+function startMoveRound(room) {
+  clearTimer(room);
+  room.round += 1;
+  room.phase = 'moving';
+  room.deadline = Date.now() + room.settings.moveSeconds * 1000;
+  for (const p of room.players) { p.moveDelta = 0; p.moveLocked = false; }
+
+  broadcast(room, 'moveStart', {
+    round: room.round,
+    deadline: room.deadline,
+    terrain: Array.from(room.terrain),
+    room: roomState(room),
+  });
+  room.timer = setTimeout(() => resolveMove(room), room.settings.moveSeconds * 1000 + 120);
+}
+
+function resolveMove(room) {
+  clearTimer(room);
+  if (room.phase !== 'moving') return;
+
+  const moves = [];
+  for (const p of room.players) {
+    if (!p.alive || !p.connected) continue;
+    const delta = p.moveLocked ? p.moveDelta : 0;
+    const fromX = p.x, fromY = p.y;
+    const toX = Math.max(10, Math.min(S.W - 10, p.x + delta));
+    const toY = S.groundAt(room.terrain, toX);
+    let dmg = 0;
+    if (toY > fromY + 12) {
+      dmg = Math.min(S.MAX_FALL_DMG, Math.round((toY - fromY) * S.FALL_DMG_PER_PX));
+      p.hp -= dmg;
+      if (p.hp <= 0) { p.hp = 0; p.alive = false; }
+    }
+    p.x = toX; p.y = toY;
+    moves.push({ id: p.id, fromX, fromY, toX, toY, dmg });
+  }
+
+  broadcast(room, 'moveResolve', { moves, room: roomState(room), animMs: 550 });
+  room.timer = setTimeout(() => continueOrEnd(room, startAiming), 550 + 400);
 }
 
 function startAiming(room) {
   clearTimer(room);
-  room.round += 1;
   room.wind = crypto.randomInt(-10, 11);
   room.phase = 'aiming';
   room.deadline = Date.now() + room.settings.aimSeconds * 1000;
@@ -248,10 +291,12 @@ function resolveRound(room) {
     animMs,
   });
 
-  room.timer = setTimeout(() => afterRound(room), animMs + ROUND_GAP_MS);
+  room.timer = setTimeout(() => continueOrEnd(room, startMoveRound), animMs + ROUND_GAP_MS);
 }
 
-function afterRound(room) {
+/* 생존자가 1명 이하면 이 판을 끝내고, 아니면 nextFn(다음 단계)으로 이어간다.
+   이동 중 낙사로도, 발사로도 게임이 끝날 수 있어서 두 군데서 같이 쓴다. */
+function continueOrEnd(room, nextFn) {
   clearTimer(room);
   const left = alive(room);
   if (left.length <= 1) {
@@ -261,7 +306,7 @@ function afterRound(room) {
     broadcast(room, 'gameOver', { winnerId: winner ? winner.id : null, room: roomState(room) });
     return;
   }
-  startAiming(room);
+  nextFn(room);
 }
 
 function abortToLobby(room, reason) {
@@ -295,7 +340,8 @@ wss.on('connection', (ws) => {
       nick: nick.slice(0, 10) || '이름없음',
       ws: null, connected: true,
       x: 0, y: 0, hp: 100, alive: false, wins: 0,
-      aim: { angle: 60, power: 60 }, locked: false, lastImpact: null,
+      aim: { angle: 60, power: 60 }, locked: false,
+      moveDelta: 0, moveLocked: false, lastImpact: null,
     };
   }
 
@@ -345,6 +391,7 @@ wss.on('connection', (ws) => {
         if (!room || !me || me.id !== room.hostId || room.phase !== 'lobby') return;
         const s = msg.settings || {};
         if ([10, 15, 20, 25].includes(s.aimSeconds)) room.settings.aimSeconds = s.aimSeconds;
+        if ([5, 8, 12].includes(s.moveSeconds)) room.settings.moveSeconds = s.moveSeconds;
         if ([0, 1 / 3, 0.5].includes(s.guide)) room.settings.guide = s.guide;
         pushRoom(room);
         break;
@@ -355,6 +402,27 @@ wss.on('connection', (ws) => {
         if (room.phase !== 'lobby' && room.phase !== 'gameover') return;
         if (room.players.filter((p) => p.connected).length < MIN_PLAYERS) return fail('2명 이상 필요해요');
         startMatch(room);
+        break;
+      }
+
+      case 'move': {
+        if (!room || !me || room.phase !== 'moving' || !me.alive) return;
+        const d = Number(msg.dist);
+        if (!Number.isFinite(d)) return;
+        me.moveDelta = Math.max(-S.MAX_MOVE_DIST, Math.min(S.MAX_MOVE_DIST, d));
+        break;
+      }
+
+      case 'lockMove': {
+        if (!room || !me || room.phase !== 'moving' || !me.alive || me.moveLocked) return;
+        const d = Number(msg.dist);
+        if (Number.isFinite(d)) me.moveDelta = Math.max(-S.MAX_MOVE_DIST, Math.min(S.MAX_MOVE_DIST, d));
+        me.moveLocked = true;
+        broadcast(room, 'progress', {
+          locked: alive(room).filter((x) => x.moveLocked).length,
+          total: alive(room).length,
+        });
+        if (alive(room).every((x) => x.moveLocked)) resolveMove(room);
         break;
       }
 
@@ -407,7 +475,9 @@ wss.on('connection', (ws) => {
       const left = alive(room);
       if (left.length <= 1) {
         clearTimer(room);
-        setTimeout(() => { if (rooms.has(room.code) && inGame(room)) afterRound(room); }, 400);
+        setTimeout(() => { if (rooms.has(room.code) && inGame(room)) continueOrEnd(room, startMoveRound); }, 400);
+      } else if (room.phase === 'moving' && left.every((x) => x.moveLocked)) {
+        resolveMove(room);
       } else if (room.phase === 'aiming' && left.every((x) => x.locked)) {
         resolveRound(room);
       }
