@@ -50,83 +50,91 @@ button:disabled { opacity: .45; cursor: default; }
 .settings label { display: grid; gap: 5px; }
 select { padding: 10px; border-radius: 10px; border: 1px solid #2d3956; background: #0e1524; color: #e8edf7; }
 
-/* ---------- 게임 ---------- */
+/* ---------- 게임 (가로 화면 기준: 전장 + 오른쪽 컨트롤 세로 독) ---------- */
 #game { background: #0f1420; }
 .hud {
   display: flex; align-items: center; justify-content: space-between;
-  padding: max(8px, env(safe-area-inset-top)) 14px 8px; font-size: 13px; color: #8a97b1;
+  padding: max(6px, env(safe-area-inset-top)) 14px 6px; font-size: 13px; color: #8a97b1;
+  flex: 0 0 auto;
 }
 .hud-c { font-weight: 700; color: #e8edf7; }
-.stage { flex: 1; min-height: 0; position: relative; }
+
+.gamebody { flex: 1; min-height: 0; display: flex; flex-direction: row; }
+.stage { flex: 1; min-width: 0; position: relative; }
 #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 
-.ctrl { padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: #131a2a; border-top: 1px solid #232e46; }
-.mybar { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 8px; }
+.ctrl {
+  flex: 0 0 min(272px, 38vw); width: min(272px, 38vw); overflow-y: auto;
+  padding: 10px 10px calc(10px + env(safe-area-inset-bottom));
+  background: #131a2a; border-left: 1px solid #232e46;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.mybar { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .hpwrap { flex: 1; height: 8px; background: #0e1524; border-radius: 99px; overflow: hidden; }
 .hp { height: 100%; width: 100%; background: #51cf66; transition: width .25s; }
 
-.padrow { display: flex; gap: 14px; align-items: center; }
+.padrow { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+.padrow > #pad { align-self: center; }
 
-/* ---------- v1.1 실시간 이동 툴바 ---------- */
-.movetoolbar { margin-bottom: 10px; }
-.mtGauges { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 11px; color: #8a97b1; }
-.mtLabel { flex: 0 0 auto; }
-.mtGauge { flex: 1; height: 6px; background: #0e1524; border-radius: 99px; overflow: hidden; border: 1px solid #232e46; }
-.mtGauge.small { flex: 0 0 100%; }
+/* ---------- 실시간 이동 툴바 ---------- */
+.movetoolbar { display: flex; flex-direction: column; gap: 8px; }
+.mtRow { display: flex; align-items: center; gap: 6px; }
+.mtCol { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.mtGauge { height: 5px; background: #0e1524; border-radius: 99px; overflow: hidden; border: 1px solid #232e46; margin-top: 4px; }
 .mtFill { height: 100%; width: 100%; background: #4dabf7; transition: width .1s linear; }
 .mtFill.chute { background: #ffd43b; }
-.mtRow { display: flex; align-items: center; gap: 6px; }
 .mtBtn {
   flex: 1; padding: 10px 2px; font-size: 20px; border-radius: 12px; position: relative;
   display: flex; align-items: center; justify-content: center; gap: 2px; min-width: 0;
 }
+.mtBtn.small { padding: 6px 4px; font-size: 15px; flex-direction: column; gap: 2px; }
 .mtBtn.on { background: #2f6fed; border-color: #2f6fed; }
 .mtBtn b { font-size: 11px; font-weight: 700; color: #ffd43b; }
-#btnLeft, #btnRight { flex: 0 0 44px; font-size: 18px; }
+#btnLeft, #btnRight, #btnJump { flex: 1; font-size: 18px; }
 .hookpad {
-  position: relative; flex: 0 0 62px; width: 62px; height: 62px; border-radius: 50%;
+  position: relative; flex: 0 0 84px; width: 84px; height: 84px; border-radius: 50%;
   background: radial-gradient(circle, #1b2438 0%, #141b2c 70%); border: 2px solid #2d3956;
   touch-action: none; display: flex; align-items: center; justify-content: center;
 }
 .hookpad.armed { border-color: #ffd43b; }
 #hookKnob {
-  position: absolute; width: 18px; height: 18px; border-radius: 50%;
+  position: absolute; width: 20px; height: 20px; border-radius: 50%;
   background: #ffd43b; box-shadow: 0 0 0 3px rgba(255,212,59,.22); pointer-events: none;
 }
-#hookHint { font-size: 8px; line-height: 1.2; color: #66738d; text-align: center; pointer-events: none; }
+#hookHint { font-size: 9px; line-height: 1.2; color: #66738d; text-align: center; pointer-events: none; }
 
 #pad {
-  position: relative; flex: 0 0 132px; width: 132px; height: 132px; border-radius: 50%;
+  position: relative; flex: 0 0 118px; width: 118px; height: 118px; border-radius: 50%;
   background: radial-gradient(circle, #1b2438 0%, #141b2c 70%); border: 2px solid #2d3956;
   touch-action: none; display: flex; align-items: center; justify-content: center;
 }
 #pad.armed { border-color: #4dabf7; }
 #knob {
-  position: absolute; width: 34px; height: 34px; border-radius: 50%;
+  position: absolute; width: 30px; height: 30px; border-radius: 50%;
   background: #2f6fed; box-shadow: 0 0 0 4px rgba(47,111,237,.22); pointer-events: none;
 }
-#padHint { position: absolute; bottom: 8px; font-size: 11px; color: #66738d; pointer-events: none; }
-.nums { flex: 1; display: grid; gap: 7px; }
+#padHint { position: absolute; bottom: 8px; font-size: 10px; color: #66738d; pointer-events: none; text-align: center; }
+.nums { display: grid; gap: 6px; }
 .numrow { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .numrow span { flex: 1; text-align: center; color: #8a97b1; }
 .numrow b { color: #e8edf7; font-size: 15px; }
-.numrow button { width: 40px; flex: 0 0 40px; padding: 8px 0; }
+.numrow button { width: 36px; flex: 0 0 36px; padding: 7px 0; }
 
 .weaponrow { display: flex; gap: 6px; }
-.wbtn { flex: 1; padding: 8px 4px; font-size: 12px; border-radius: 10px; }
+.wbtn { flex: 1; padding: 7px 4px; font-size: 12px; border-radius: 10px; }
 .wbtn.active { background: #2f6fed; border-color: #2f6fed; color: #fff; }
 .wbtn.special { border-color: #ffd43b; color: #ffd43b; }
 .wbtn.special.active { background: #ffd43b; border-color: #ffd43b; color: #1a1400; }
 
 .specrow { text-align: center; }
-.specMsg { margin: 0 0 10px; color: #8a97b1; font-size: 13px; }
-.emoterow { display: flex; gap: 8px; justify-content: center; }
+.specMsg { margin: 0 0 10px; color: #8a97b1; font-size: 12px; }
+.emoterow { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
 .emoterow button {
-  width: 46px; height: 46px; padding: 0; font-size: 22px; border-radius: 12px;
+  width: 40px; height: 40px; padding: 0; font-size: 19px; border-radius: 10px;
   display: flex; align-items: center; justify-content: center;
 }
 .emoterow button:disabled { opacity: .35; }
-#btnFire { padding: 12px; }
+#btnFire { padding: 11px; }
 #btnFire.done { background: #22423a; border-color: #2f6b52; color: #8fd4ae; }
 
 .overlay { position: absolute; inset: 0; background: rgba(10,14,22,.82); display: flex; align-items: center; justify-content: center; }
@@ -135,7 +143,11 @@ select { padding: 10px; border-radius: 10px; border: 1px solid #2d3956; backgrou
 .obox p { margin: 0 0 18px; color: #8a97b1; }
 .obox button { width: 200px; }
 
-@media (min-width: 720px) and (orientation: landscape) {
-  .ctrl { padding: 12px 24px; }
-  .padrow { max-width: 620px; margin: 0 auto; }
+/* ---------- 가로 화면이 필요하다는 안내 ---------- */
+.rotate-prompt {
+  position: fixed; inset: 0; z-index: 50; background: #0f1420; color: #e8edf7;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  text-align: center; font-size: 15px;
 }
+.rotateIcon { font-size: 48px; animation: rotateHint 1.6s ease-in-out infinite; }
+@keyframes rotateHint { 0%,100% { transform: rotate(0deg); } 50% { transform: rotate(-90deg); } }

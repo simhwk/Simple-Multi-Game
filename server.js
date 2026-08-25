@@ -14,6 +14,10 @@ const EMOTE_COOLDOWN_MS = 1200;
 const ANIM_PAD_MS = 1500;      // 포탄 착탄 후 폭발을 보여주는 여유
 const ROUND_GAP_MS = 1200;
 const ROOM_TTL_MS = 30 * 60 * 1000;
+const MINE_CARVE_R = 22;       // 지뢰가 터질 때도 작게나마 지형이 파인다
+
+/* 2D 지형 격자를 base64로 인코딩해서 보낸다 (13600칸을 숫자 배열로 보내는 것보다 훨씬 작다) */
+const terrainB64 = (grid) => Buffer.from(grid.buffer, grid.byteOffset, grid.byteLength).toString('base64');
 
 /* ---------------------------------------------------------------- 정적 파일 */
 
@@ -65,11 +69,11 @@ function createRoom() {
     phase: 'lobby',
     round: 0,
     wind: 0,
-    terrain: null,
-    mines: [],             // v1.1 { id, x, ownerId, armed, armTimer }
+    terrain: null,         // Uint8Array(GRID_W*GRID_H), 1=단단함 0=빈 공간
+    mines: [],             // { id, x, y, ownerId, armed, armTimer }
     deadline: 0,
     timer: null,           // 라운드 마감 setTimeout
-    moveTimer: null,       // v1.1 실시간 이동 setInterval (AIMING 중에만 존재)
+    moveTimer: null,       // 실시간 물리 setInterval (AIMING 중에만 존재)
     moveTick: 0,
     settings: { aimSeconds: 15, guide: 1 / 3, teams: false },
     lastSeen: Date.now(),
@@ -98,8 +102,9 @@ function publicPlayers(room) {
     connected: p.connected, host: p.id === room.hostId,
     hp: p.hp, alive: p.alive, wins: p.wins,
     x: p.x, y: p.y, locked: p.locked,
-    moveDir: p.moveDir, grappling: !!p.grappling, moveStunned: p.moveStunned,
-    parachuteOn: p.parachuteOn, parachuteBudget: p.parachuteBudget, moveBudget: p.moveBudget,
+    moveDir: p.moveDir, grappling: p.grappling ? { x: p.grappling.x, y: p.grappling.y } : null,
+    moveStunned: p.moveStunned, grounded: p.grounded,
+    parachuteOn: p.parachuteOn, parachuteBudget: p.parachuteBudget,
     items: p.items,   // 지뢰·지형복구 남은 개수는 공개 정보 (자원 관리라 조준값과 다름)
     hasWeapon: !!p.weaponOffer,   // 무엇을 들고 있는지는 비밀, "뭔가 들었다"는 표시만
   }));
@@ -113,7 +118,7 @@ function roomState(room) {
     wind: room.wind,
     settings: room.settings,
     players: publicPlayers(room),
-    mines: room.mines.map((m) => ({ id: m.id, x: m.x, ownerId: m.ownerId, armed: m.armed })),
+    mines: room.mines.map((m) => ({ id: m.id, x: m.x, y: m.y, ownerId: m.ownerId, armed: m.armed })),
     deadline: room.deadline,
   };
 }
@@ -135,7 +140,7 @@ function placeTanks(room) {
   const ps = room.players.filter((p) => p.connected);
   // 팀전이면 참가 순서대로 번갈아 A/B에 배정 (자리 자체는 아래에서 무작위로 섞인다)
   ps.forEach((p, i) => { p.team = room.settings.teams ? (i % 2 === 0 ? 'A' : 'B') : null; });
-  const margin = 70;
+  const margin = 90;
   const span = (S.W - margin * 2) / ps.length;
   const order = ps.map((p, i) => i);
   // 자리 순서를 섞어서 매번 다른 대진이 되게 한다
@@ -145,10 +150,10 @@ function placeTanks(room) {
   }
   ps.forEach((p, i) => {
     const slot = order[i];
-    const lo = margin + slot * span + 18;
-    const hi = margin + (slot + 1) * span - 18;
+    const lo = margin + slot * span + 24;
+    const hi = margin + (slot + 1) * span - 24;
     p.x = Math.round(lo + Math.random() * Math.max(1, hi - lo));
-    p.y = S.groundAt(room.terrain, p.x);
+    p.y = S.topSurfaceY(room.terrain, p.x);   // 동굴 안에 갇히지 않도록 항상 '지붕' 위에 배치
     p.hp = 100;
     p.alive = true;
     p.aim = { angle: p.x < S.W / 2 ? 55 : 125, power: 60 };
@@ -156,10 +161,10 @@ function placeTanks(room) {
     p.weaponOffer = null;
     p.weapon = 'basic';
     p.lastImpact = null;
-    // v1.1 이동 관련 상태는 매 라운드 startAiming에서 리셋되지만, 판 시작 시에도 안전하게 초기화
-    p.moveBudget = 0; p.moveDir = 0; p.grappling = null;
+    // 실시간 이동 물리 상태 초기화 (라운드마다 startAiming에서도 다시 리셋됨)
+    p.vy = 0; p.grounded = true; p.airStartY = p.y;
+    p.moveDir = 0; p.wantJump = false; p.grappling = null;
     p.parachuteBudget = 0; p.parachuteOn = false; p.moveStunned = false;
-    // 지뢰·지형복구는 세트가 아니라 판(매치) 단위로 지급 (문서 미정 항목 중 이 쪽으로 결정)
     p.items = { mineCount: S.MINE_COUNT, terraformCount: S.TERRAFORM_COUNT };
   });
   for (const p of room.players) if (!p.connected) { p.alive = false; p.hp = 0; }
@@ -172,7 +177,7 @@ function startMatch(room) {
   room.round = 0;
   placeTanks(room);
   broadcast(room, 'matchStart', {
-    terrain: Array.from(room.terrain),
+    terrainB64: terrainB64(room.terrain),
     room: roomState(room),
   });
   startAiming(room);
@@ -190,9 +195,8 @@ function startAiming(room) {
     p.weapon = 'basic';
     // 라운드마다 무작위로 1발씩 지급 (안 쓰면 다음 라운드에 새로 바뀐다)
     p.weaponOffer = p.alive ? S.WEAPONS[crypto.randomInt(S.WEAPONS.length)] : null;
-    // v1.1: 이동 자원도 라운드마다 리필
-    p.moveBudget = S.MOVE_CAP;
     p.moveDir = 0;
+    p.wantJump = false;
     p.grappling = null;
     p.parachuteBudget = S.PARACHUTE_BUDGET;
     p.parachuteOn = false;
@@ -203,7 +207,7 @@ function startAiming(room) {
     round: room.round,
     wind: room.wind,
     deadline: room.deadline,
-    terrain: Array.from(room.terrain),
+    terrainB64: terrainB64(room.terrain),
     room: roomState(room),
   };
   // 누가 무슨 무기를 들었는지는 본인만 안다 (조준값과 같은 취급)
@@ -211,53 +215,27 @@ function startAiming(room) {
 
   room.timer = setTimeout(() => resolveRound(room), room.settings.aimSeconds * 1000 + 120);
 
-  // v1.1: 조준 페이즈 동안 실시간으로 이동 계산 + 위치 브로드캐스트
+  // 조준 페이즈 동안 실시간으로 중력·걷기·그래플링을 계산하고 위치를 브로드캐스트
   room.moveTick = 0;
   room.moveTimer = setInterval(() => tickMovement(room), S.TICK_MS);
 }
 
-/* ---------------------------------------------------------------- v1.1 실시간 이동 */
+/* ---------------------------------------------------------------- 실시간 이동(2D 물리) */
 
-function stepWalk(p, terrain, dt) {
-  const dist = Math.min(p.moveBudget, S.MOVE_SPEED * dt);
-  if (dist <= 0) return;
-  const newX = Math.max(10, Math.min(S.W - 10, p.x + p.moveDir * dist));
-  const curH = S.groundAt(terrain, p.x), newH = S.groundAt(terrain, newX);
-  const delta = newH - curH;   // 양수 = 내려감
-  if (Math.abs(delta) > S.CLIFF_BLOCK) return;   // 절벽이라 못 감
-
-  const moved = Math.abs(newX - p.x);
-  p.moveBudget = Math.max(0, p.moveBudget - moved);
-  p.x = newX;
-  p.y = newH;
-
-  if (delta > 12) {
-    const mult = p.parachuteOn && p.parachuteBudget > 0 ? S.PARACHUTE_FALL_MULT : 1;
-    const dmg = Math.min(S.MAX_FALL_DMG, Math.round(delta * S.FALL_DMG_PER_PX * mult));
-    if (dmg > 0) {
-      p.hp -= dmg;
-      if (p.hp <= 0) { p.hp = 0; p.alive = false; }
-    }
+function applyFallDamage(p, fallDist) {
+  if (fallDist <= 0) return;
+  const mult = p.parachuteOn && p.parachuteBudget > 0 ? S.PARACHUTE_FALL_MULT : 1;
+  const dmg = Math.min(S.MAX_FALL_DMG, Math.round(fallDist * S.FALL_DMG_PER_PX * mult));
+  if (dmg > 0) {
+    p.hp -= dmg;
+    if (p.hp <= 0) { p.hp = 0; p.alive = false; }
   }
 }
 
-function stepGrapple(p, dt) {
-  const g = p.grappling;
-  const dx = g.x - p.x, dy = g.y - p.y;
-  const dist = Math.hypot(dx, dy);
-  const step = S.GRAPPLE_REEL_SPEED * dt;
-  if (dist <= step || dist < 1) {
-    p.x = g.x; p.y = g.y;
-    p.grappling = null;
-  } else {
-    p.x += (dx / dist) * step;
-    p.y += (dy / dist) * step;
-  }
-}
-
-/* 지뢰 무장 타이머 진행 + 밟혔는지 검사. 밟히면 그 즉시 데미지 + 이동 강제 정지(3.1 핵심 규칙) */
-function checkMines(room, dt) {
+/* 지뢰 무장 타이머 진행 + 밟혔는지 검사. 밟히면 그 즉시 데미지 + 이동 강제 정지(핵심 규칙) */
+function checkMines(room) {
   if (!room.mines.length) return;
+  const dt = S.TICK_MS / 1000;
   for (const m of room.mines) {
     if (!m.armed) {
       m.armTimer = (m.armTimer || 0) + dt;
@@ -267,13 +245,15 @@ function checkMines(room, dt) {
   const popped = [];
   for (const p of room.players) {
     if (!p.alive || !p.connected || p.moveStunned) continue;
-    const hitMine = room.mines.find((m) => m.armed && !popped.includes(m.id) && Math.abs(p.x - m.x) <= S.MINE_RADIUS);
+    const hitMine = room.mines.find((m) => m.armed && !popped.includes(m.id) &&
+      Math.hypot(p.x - m.x, p.y - m.y) <= S.MINE_RADIUS);
     if (!hitMine) continue;
     p.hp -= S.MINE_DMG;
     if (p.hp <= 0) { p.hp = 0; p.alive = false; }
     p.moveDir = 0; p.grappling = null; p.moveStunned = true;   // 이동 중 피격 -> 즉시 정지, 이번 라운드는 더 못 감
     popped.push(hitMine.id);
-    broadcast(room, 'mineExplode', { mineId: hitMine.id, x: hitMine.x, victimId: p.id, damage: S.MINE_DMG });
+    S.carve(room.terrain, hitMine.x, hitMine.y, MINE_CARVE_R);
+    broadcast(room, 'mineExplode', { mineId: hitMine.id, x: hitMine.x, y: hitMine.y, victimId: p.id, damage: S.MINE_DMG });
   }
   if (popped.length) room.mines = room.mines.filter((m) => !popped.includes(m.id));
 }
@@ -304,14 +284,21 @@ function tickMovement(room) {
 
   for (const p of room.players) {
     if (!p.alive || !p.connected || p.moveStunned) continue;
-    if (p.grappling) stepGrapple(p, dt);
-    else if (p.moveDir !== 0 && p.moveBudget > 0) stepWalk(p, room.terrain, dt);
+    if (p.grappling) {
+      S.tickGrapple(p, dt);
+    } else {
+      const r = S.tickTankPhysics(p, room.terrain, dt, p.moveDir, p.wantJump);
+      p.wantJump = false;   // 점프는 한 번 누르면 소비되는 임펄스
+      applyFallDamage(p, r.fallDist);
+    }
     if (p.parachuteOn) p.parachuteBudget = Math.max(0, p.parachuteBudget - dt);
+    // 낭떠러지로 한참 떨어지면 그대로 사망 (기존 '핏' 규칙과 동일)
+    if (p.alive && p.y > S.H + 200) { p.hp = 0; p.alive = false; }
   }
 
-  checkMines(room, dt);
+  checkMines(room);
 
-  // 지뢰로 전멸/팀전멸이 났으면 정산(발사)을 기다리지 않고 그 자리에서 판 종료
+  // 지뢰나 낙사로 전멸/팀전멸이 났으면 정산(발사)을 기다리지 않고 그 자리에서 판 종료
   const left = alive(room);
   if (isOver(room, left)) {
     clearRoomTimers(room);
@@ -323,9 +310,9 @@ function tickMovement(room) {
   if (room.moveTick % Math.round(S.BROADCAST_MS / S.TICK_MS) === 0) {
     broadcast(room, 'positions', {
       tanks: room.players.map((p) => ({
-        id: p.id, x: p.x, y: p.y, hp: p.hp, alive: p.alive,
+        id: p.id, x: p.x, y: p.y, hp: p.hp, alive: p.alive, grounded: p.grounded,
         moveDir: p.moveDir, grappling: p.grappling ? { x: p.grappling.x, y: p.grappling.y } : null,
-        moveBudget: p.moveBudget, parachuteBudget: p.parachuteBudget, moveStunned: p.moveStunned,
+        parachuteBudget: p.parachuteBudget, moveStunned: p.moveStunned,
       })),
     });
   }
@@ -389,8 +376,10 @@ function resolveRound(room) {
       const dmg = Math.round(S.blastDamage(dist) * s.dmgMult);
       if (dmg > 0) {
         p.hp -= dmg;
-        const push = (S.KNOCKBACK * (1 - Math.min(1, dist / S.BLAST_OUTER))) * (dx >= 0 ? 1 : -1);
-        p.x = Math.max(8, Math.min(S.W - 8, p.x + push));
+        const dist2 = dist || 1;
+        p.x = Math.max(8, Math.min(S.W - 8, p.x + (dx / dist2) * S.KNOCKBACK * (1 - Math.min(1, dist / S.BLAST_OUTER))));
+        p.y = p.y + (dy / dist2) * S.KNOCKBACK * 0.4 * (1 - Math.min(1, dist / S.BLAST_OUTER));
+        p.grounded = false; p.airStartY = p.y; p.vy = 0;
         log.push({ by: s.id, to: p.id, dmg, kind: 'blast' });
       }
     }
@@ -399,22 +388,20 @@ function resolveRound(room) {
   // 3) 지형 파괴
   for (const s of shots) S.carve(room.terrain, s.hit.x, s.hit.y, S.CARVE_R);
 
-  // 4) 발밑이 무너졌으면 낙하 + 낙하 데미지
+  // 4) 넉백/폭발로 붕 뜬 사람은 그 자리에서 바로 낙하시켜 착지 지점과 낙하 데미지를 정한다
   for (const p of room.players) {
     if (!p.alive) continue;
-    const g = S.groundAt(room.terrain, p.x);
-    if (g > p.y) {
-      const drop = g - p.y;
-      p.y = g;
-      if (drop > 12) {
-        const dmg = Math.min(S.MAX_FALL_DMG, Math.round(drop * S.FALL_DMG_PER_PX));
-        p.hp -= dmg;
-        log.push({ by: null, to: p.id, dmg, kind: 'fall' });
-      }
-    } else {
-      p.y = g;
+    if (S.isSolidCell(room.terrain, S.gxAt(p.x), S.gyAt(p.y))) { p.grounded = true; continue; }
+    const surf = S.findSurfaceBelow(room.terrain, p.x, p.y);
+    if (surf === null) { p.hp = 0; p.alive = false; log.push({ by: null, to: p.id, dmg: 0, kind: 'pit' }); continue; }
+    const drop = surf - p.y;
+    p.y = surf; p.grounded = true; p.vy = 0;
+    if (drop > 12) {
+      const dmg = Math.min(S.MAX_FALL_DMG, Math.round(drop * S.FALL_DMG_PER_PX));
+      p.hp -= dmg;
+      if (p.hp <= 0) { p.hp = 0; p.alive = false; }
+      log.push({ by: null, to: p.id, dmg, kind: 'fall' });
     }
-    if (p.y >= S.H + 40) { p.hp = 0; log.push({ by: null, to: p.id, dmg: 0, kind: 'pit' }); }
   }
 
   // 5) 탈락 처리
@@ -426,7 +413,7 @@ function resolveRound(room) {
   const animMs = Math.round(maxFlight * 1000) + ANIM_PAD_MS;
   broadcast(room, 'resolve', {
     shots, wind: room.wind, log, dead,
-    terrain: Array.from(room.terrain),
+    terrainB64: terrainB64(room.terrain),
     room: roomState(room),
     animMs,
   });
@@ -464,11 +451,11 @@ wss.on('connection', (ws) => {
     p.ws = ws; p.connected = true;
     r.lastSeen = Date.now();
     send(p, 'joined', { id: p.id, token: p.token, code: r.code });
-    if (r.terrain) send(p, 'matchStart', { terrain: Array.from(r.terrain), room: roomState(r) });
+    if (r.terrain) send(p, 'matchStart', { terrainB64: terrainB64(r.terrain), room: roomState(r) });
     // 조준 단계 중 재접속하면 내 무기 정보를 다시 알려준다 (남에게는 안 보이는 정보라 room 브로드캐스트엔 없다)
     if (r.phase === 'aiming') send(p, 'roundStart', {
       round: r.round, wind: r.wind, deadline: r.deadline,
-      terrain: Array.from(r.terrain), room: roomState(r), weaponOffer: p.weaponOffer,
+      terrainB64: terrainB64(r.terrain), room: roomState(r), weaponOffer: p.weaponOffer,
     });
     pushRoom(r);
   }
@@ -478,9 +465,10 @@ wss.on('connection', (ws) => {
       id: crypto.randomUUID(), token: crypto.randomUUID(),
       nick: nick.slice(0, 10) || '이름없음',
       ws: null, connected: true,
-      x: 0, y: 0, hp: 100, alive: false, wins: 0,
+      x: 0, y: 0, vy: 0, grounded: true, airStartY: 0,
+      hp: 100, alive: false, wins: 0,
       aim: { angle: 60, power: 60 }, locked: false, team: null,
-      moveBudget: 0, moveDir: 0, grappling: null,
+      moveDir: 0, wantJump: false, grappling: null,
       parachuteBudget: 0, parachuteOn: false, moveStunned: false,
       items: { mineCount: 0, terraformCount: 0 },
       weaponOffer: null, weapon: 'basic', lastImpact: null,
@@ -548,7 +536,7 @@ wss.on('connection', (ws) => {
         break;
       }
 
-      /* v1.1 실시간 이동 — 클라이언트는 "지금 어느 방향을 누르고 있는지"만 보낸다 */
+      /* 실시간 이동 — 클라이언트는 "지금 어느 방향을 누르고 있는지"만 보낸다 */
       case 'moveInput': {
         if (!room || !me || room.phase !== 'aiming' || !me.alive || me.locked || me.moveStunned) return;
         const d = msg.dir;
@@ -557,7 +545,14 @@ wss.on('connection', (ws) => {
         break;
       }
 
-      /* v1.1 그래플링 훅 — 무제한, 탭(자동조준) 또는 홀드+드래그(수동조준) */
+      /* 점프 — 접지 중일 때만 서버가 실제로 반영(클라이언트가 아무 때나 눌러도 무방) */
+      case 'jump': {
+        if (!room || !me || room.phase !== 'aiming' || !me.alive || me.locked || me.moveStunned) return;
+        me.wantJump = true;
+        break;
+      }
+
+      /* 그래플링 훅 — 무제한, 탭(자동조준) 또는 홀드+드래그(수동조준, 전방위 360도) */
       case 'grappleShot': {
         if (!room || !me || room.phase !== 'aiming' || !me.alive || me.locked || me.moveStunned || me.grappling) return;
         let angle;
@@ -570,40 +565,43 @@ wss.on('connection', (ws) => {
         } else {
           const a = Number(msg.angle);
           if (!Number.isFinite(a)) return;
-          angle = Math.max(0, Math.min(180, a));
+          angle = ((a % 360) + 360) % 360;
         }
         const anchor = S.grappleAnchor(me.x, me.y - S.TANK_R, angle, room.terrain);
-        if (anchor) me.grappling = anchor;   // 허공에 쏘면 실패, 무제한이라 페널티 없이 그냥 무시
+        if (anchor) { me.grappling = anchor; me.grounded = false; }   // 허공에 쏘면 실패, 무제한이라 페널티 없이 그냥 무시
         break;
       }
 
-      /* v1.1 낙하산 — 누르고 있는 동안 낙하 데미지 감쇠, 라운드당 예산 소진 */
+      /* 낙하산 — 누르고 있는 동안 낙하 데미지 감쇠, 라운드당 예산 소진 */
       case 'parachute': {
         if (!room || !me || room.phase !== 'aiming' || !me.alive) return;
         me.parachuteOn = !!msg.on && me.parachuteBudget > 0;
         break;
       }
 
-      /* v1.1 지뢰 설치 — 세트(판) 시작 시 지급된 개수 안에서만 */
+      /* 지뢰 설치 — 판 시작 시 지급된 개수 안에서만, 지금 위치에 놓는다 */
       case 'placeMine': {
         if (!room || !me || room.phase !== 'aiming' || !me.alive || me.moveStunned) return;
-        const x = Number(msg.x);
-        if (!Number.isFinite(x) || me.items.mineCount <= 0) return;
+        if (!me.items || me.items.mineCount <= 0) return;
         me.items.mineCount -= 1;
-        room.mines.push({ id: crypto.randomUUID(), x: Math.max(10, Math.min(S.W - 10, x)), ownerId: me.id, armed: false, armTimer: 0 });
+        room.mines.push({ id: crypto.randomUUID(), x: me.x, y: me.y, ownerId: me.id, armed: false, armTimer: 0 });
         pushRoom(room);
         break;
       }
 
-      /* v1.1 지형 복구 — 구덩이를 메우거나 둔덕을 쌓음 */
+      /* 지형 복구 — 지금 위치를 중심으로 구덩이를 메우거나 발판을 만듦 */
       case 'useTerraform': {
         if (!room || !me || room.phase !== 'aiming' || !me.alive || me.moveStunned) return;
-        const x = Number(msg.x);
-        if (!Number.isFinite(x) || me.items.terraformCount <= 0) return;
+        if (!me.items || me.items.terraformCount <= 0) return;
         me.items.terraformCount -= 1;
-        S.fillTerrain(room.terrain, Math.max(10, Math.min(S.W - 10, x)), S.TERRAFORM_RADIUS, S.TERRAFORM_RAISE);
-        for (const p of room.players) if (p.alive) p.y = S.groundAt(room.terrain, p.x);
-        broadcast(room, 'terrainPatched', { terrain: Array.from(room.terrain), room: roomState(room) });
+        S.fillTerrain(room.terrain, me.x, me.y, S.TERRAFORM_RADIUS);
+        for (const p of room.players) {
+          if (p.alive && S.isSolidCell(room.terrain, S.gxAt(p.x), S.gyAt(p.y))) {
+            p.y = S.findSurfaceBelow(room.terrain, p.x, p.y - S.CELL * 4) ?? p.y;
+            p.grounded = true; p.vy = 0;
+          }
+        }
+        broadcast(room, 'terrainPatched', { terrainB64: terrainB64(room.terrain), room: roomState(room) });
         break;
       }
 

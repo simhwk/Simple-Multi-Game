@@ -63,7 +63,7 @@
   </div>
 </section>
 
-<!-- 게임 -->
+<!-- 게임 (가로 화면 기준) -->
 <section id="game" class="screen hidden">
   <div class="hud">
     <div class="hud-l"><span id="roundLabel">R1</span></div>
@@ -71,51 +71,60 @@
     <div class="hud-r"><span id="lockLabel"></span></div>
   </div>
 
-  <div class="stage"><canvas id="cv"></canvas></div>
+  <div class="gamebody">
+    <div class="stage"><canvas id="cv"></canvas></div>
 
-  <div class="ctrl">
-    <div class="mybar">
-      <span id="myNick">나</span>
-      <div class="hpwrap"><div id="myHp" class="hp"></div></div>
-      <span id="myHpNum">100</span>
-    </div>
-
-    <div id="specRow" class="specrow hidden">
-      <p class="specMsg">탈락 — 관전 중. 응원을 보내보세요</p>
-      <div id="emoteRow" class="emoterow"></div>
-    </div>
-
-    <div id="moveToolbar" class="movetoolbar hidden">
-      <div class="mtGauges">
-        <span class="mtLabel">이동</span><div class="mtGauge"><div id="moveBudgetBar" class="mtFill"></div></div>
-        <span class="mtLabel">🪂</span><div class="mtGauge"><div id="chuteBudgetBar" class="mtFill chute"></div></div>
+    <div class="ctrl">
+      <div class="mybar">
+        <span id="myNick">나</span>
+        <div class="hpwrap"><div id="myHp" class="hp"></div></div>
+        <span id="myHpNum">100</span>
       </div>
-      <div class="mtRow">
-        <button id="btnLeft" class="mtBtn">◀</button>
-        <div id="hookPad" class="hookpad"><div id="hookKnob"></div><span id="hookHint">탭:자동<br>홀드:조준</span></div>
-        <button id="btnRight" class="mtBtn">▶</button>
-        <button id="btnChute" class="mtBtn">🪂</button>
-        <button id="btnMine" class="mtBtn">💣<b id="mineCount">2</b></button>
-        <button id="btnTerra" class="mtBtn">⛏<b id="terraCount">2</b></button>
-      </div>
-    </div>
 
-    <div id="padRow" class="padrow">
-      <div id="pad"><div id="knob"></div><div id="padHint">당겨서 조준</div></div>
-      <div class="nums">
-        <div id="weaponRow" class="weaponrow">
-          <button data-weapon="basic" class="wbtn active">기본</button>
-          <button id="btnSpecial" data-weapon="" class="wbtn special hidden"></button>
+      <div id="specRow" class="specrow hidden">
+        <p class="specMsg">탈락 — 관전 중. 응원을 보내보세요</p>
+        <div id="emoteRow" class="emoterow"></div>
+      </div>
+
+      <div id="moveToolbar" class="movetoolbar hidden">
+        <div class="mtRow">
+          <button id="btnLeft" class="mtBtn">◀</button>
+          <button id="btnJump" class="mtBtn">⤴</button>
+          <button id="btnRight" class="mtBtn">▶</button>
         </div>
-        <div class="numrow"><button data-adj="a-1">−</button><span>각도 <b id="numAngle">60</b>°</span><button data-adj="a+1">＋</button></div>
-        <div class="numrow"><button data-adj="p-1">−</button><span>파워 <b id="numPower">60</b></span><button data-adj="p+1">＋</button></div>
-        <button id="btnFire" class="primary">발 사</button>
+        <div class="mtRow">
+          <div id="hookPad" class="hookpad"><div id="hookKnob"></div><span id="hookHint">탭:자동<br>홀드:조준</span></div>
+          <div class="mtCol">
+            <button id="btnChute" class="mtBtn small">🪂<div class="mtGauge"><div id="chuteBudgetBar" class="mtFill chute"></div></div></button>
+            <button id="btnMine" class="mtBtn small">💣<b id="mineCount">2</b></button>
+            <button id="btnTerra" class="mtBtn small">⛏<b id="terraCount">2</b></button>
+          </div>
+        </div>
+      </div>
+
+      <div id="padRow" class="padrow">
+        <div id="pad"><div id="knob"></div><div id="padHint">당겨서 조준</div></div>
+        <div class="nums">
+          <div id="weaponRow" class="weaponrow">
+            <button data-weapon="basic" class="wbtn active">기본</button>
+            <button id="btnSpecial" data-weapon="" class="wbtn special hidden"></button>
+          </div>
+          <div class="numrow"><button data-adj="a-1">−</button><span>각도 <b id="numAngle">60</b>°</span><button data-adj="a+1">＋</button></div>
+          <div class="numrow"><button data-adj="p-1">−</button><span>파워 <b id="numPower">60</b></span><button data-adj="p+1">＋</button></div>
+          <button id="btnFire" class="primary">발 사</button>
+        </div>
       </div>
     </div>
   </div>
 
   <div id="overlay" class="overlay hidden"><div class="obox"><h2 id="ovTitle"></h2><p id="ovSub"></p><button id="btnAgain" class="primary hidden">한 판 더</button></div></div>
 </section>
+
+<!-- 세로로 들고 있으면 회전을 안내 (가로 지형이라 가로 화면이 필요) -->
+<div id="rotatePrompt" class="rotate-prompt hidden">
+  <div class="rotateIcon">📱↻</div>
+  <p>기기를 가로로 돌려주세요</p>
+</div>
 
 <script src="shared.js"></script>
 <script src="app.js"></script>

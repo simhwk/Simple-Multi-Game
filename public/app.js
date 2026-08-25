@@ -1,6 +1,14 @@
 /* 포탄 대전 - 클라이언트 */
 const S = window.Shared;
 const $ = (id) => document.getElementById(id);
+const TICK_S = S.TICK_MS / 1000;
+
+function decodeTerrain(b64) {
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
 
 const state = {
   ws: null, id: null, token: null, code: null,
@@ -11,7 +19,8 @@ const state = {
   weaponOffer: null, weapon: 'basic',
   anim: null, popups: [], emotePopups: [], myLastImpact: null,
   guideCache: null, connected: false, dragged: false,
-  moveDirHeld: 0, chuteHeld: false,
+  moveDirHeld: 0, chuteHeld: false, wantJumpLocal: false,
+  myPhys: null, physAccum: 0, lastFrameT: 0,
 };
 
 const me = () => state.players.find((p) => p.id === state.id);
@@ -49,41 +58,49 @@ function handle(m) {
       break;
 
     case 'matchStart':
-      state.terrain = Int16Array.from(m.terrain);
+      state.terrain = decodeTerrain(m.terrainB64);
+      rebuildTerrainBitmap();
       state.myLastImpact = null;
       applyRoom(m.room);
+      resyncMyPhys();
       break;
 
     case 'roundStart':
-      state.terrain = Int16Array.from(m.terrain);
+      state.terrain = decodeTerrain(m.terrainB64);
+      rebuildTerrainBitmap();
       state.wind = m.wind; state.round = m.round; state.deadline = m.deadline;
       state.locked = false; state.anim = null; state.popups = []; state.dragged = false;
       state.weaponOffer = m.weaponOffer || null; state.weapon = 'basic'; state.guideCache = null;
       state.moveDirHeld = 0; state.chuteHeld = false;
       applyRoom(m.room);
+      resyncMyPhys();
       hideOverlay();
       setFireButton(false);
       renderWeaponButtons();
       break;
 
-    // v1.1: AIMING 중 150ms마다 오는 실시간 위치. 다른 필드는 건드리지 않고 병합만 한다.
+    // AIMING 중 150ms마다 오는 실시간 위치. 다른 필드는 건드리지 않고 병합만 한다.
     case 'positions':
       for (const t of m.tanks) {
         const p = state.players.find((pl) => pl.id === t.id);
         if (p) Object.assign(p, t);
       }
+      reconcileMyPhys(m.tanks.find((t) => t.id === state.id));
       break;
 
     case 'mineExplode': {
       state.mines = state.mines.filter((mine) => mine.id !== m.mineId);
       const p = state.players.find((x) => x.id === m.victimId);
-      if (p) state.popups.push({ x: m.x, y: p.y, dmg: m.damage, kind: 'mine', t0: performance.now() });
+      if (p) state.popups.push({ x: m.x, y: m.y, dmg: m.damage, kind: 'mine', t0: performance.now() });
+      if (m.victimId === state.id) { state.moveDirHeld = 0; }
       break;
     }
 
     case 'terrainPatched':
-      state.terrain = Int16Array.from(m.terrain);
+      state.terrain = decodeTerrain(m.terrainB64);
+      rebuildTerrainBitmap();
       applyRoom(m.room);
+      resyncMyPhys();
       break;
 
     case 'progress':
@@ -132,7 +149,63 @@ function handle(m) {
 
 const isHost = () => { const p = me(); return !!(p && p.host); };
 
+/* ------------------------------------------------------------- 부드러운 이동(클라이언트 예측 + 보간) */
+
+// 내 탱크: 서버와 같은 물리 함수를 로컬에서도 매 프레임 돌려서 입력에 즉시 반응하게 한다.
+// 서버가 150ms마다 알려주는 실제 위치와 크게 어긋나면 그때만 보정(스냅)한다.
+function resyncMyPhys() {
+  const p = me();
+  if (!p) { state.myPhys = null; return; }
+  state.myPhys = { x: p.x, y: p.y, vy: 0, grounded: true, airStartY: p.y, grappling: null };
+  state.physAccum = 0;
+}
+
+function reconcileMyPhys(t) {
+  if (!t || !state.myPhys) return;
+  const dx = t.x - state.myPhys.x, dy = t.y - state.myPhys.y;
+  if (Math.hypot(dx, dy) > 46) {
+    // 많이 어긋났으면(지뢰·넉백 등) 서버 값으로 스냅
+    state.myPhys.x = t.x; state.myPhys.y = t.y; state.myPhys.vy = 0;
+    state.myPhys.airStartY = t.y;
+    if (!t.grappling) state.myPhys.grappling = null;
+  } else {
+    // 작은 오차는 부드럽게 당겨온다 (튀어 보이지 않게)
+    state.myPhys.x += dx * 0.2; state.myPhys.y += dy * 0.2;
+  }
+  state.myPhys.grounded = !!t.grounded;
+}
+
+function stepMyPhysics(dt) {
+  const p = me();
+  if (!p || !p.alive || !state.myPhys || state.phase !== 'aiming' || p.moveStunned) return;
+  state.physAccum += dt;
+  while (state.physAccum >= TICK_S) {
+    state.physAccum -= TICK_S;
+    if (state.myPhys.grappling) {
+      S.tickGrapple(state.myPhys, TICK_S);
+    } else {
+      S.tickTankPhysics(state.myPhys, state.terrain, TICK_S, state.moveDirHeld, state.wantJumpLocal);
+      state.wantJumpLocal = false;
+    }
+  }
+}
+
+function otherPlayersLerp() {
+  for (const p of state.players) {
+    if (p.id === state.id) continue;
+    if (p.rx === undefined) { p.rx = p.x; p.ry = p.y; }
+    p.rx += (p.x - p.rx) * 0.28;
+    p.ry += (p.y - p.ry) * 0.28;
+  }
+}
+
 function applyRoom(room) {
+  // 화면 좌표 보간용 rx/ry를 새 players 배열로 이어받는다 (안 그러면 room 갱신마다 살짝 튐)
+  const prevById = new Map(state.players.map((p) => [p.id, p]));
+  for (const p of room.players) {
+    const old = prevById.get(p.id);
+    if (old && old.rx !== undefined) { p.rx = old.rx; p.ry = old.ry; }
+  }
   state.players = room.players;
   state.mines = room.mines || [];
   state.phase = room.phase;
@@ -143,6 +216,7 @@ function applyRoom(room) {
 
   if (room.phase === 'lobby') { showScreen('lobby'); renderLobby(room); }
   else showScreen('game');
+  updateRotatePrompt();
 
   const p = me();
   if (p) {
@@ -158,7 +232,6 @@ function applyRoom(room) {
   const spectating = inRound && p && !p.alive;
   $('specRow').classList.toggle('hidden', !spectating);
   $('padRow').classList.toggle('hidden', spectating || state.phase !== 'aiming');
-  // v1.1: 이동 툴바는 조준 패드와 동시에 뜬다(같은 페이즈 안에서 같이 조작)
   $('moveToolbar').classList.toggle('hidden', spectating || state.phase !== 'aiming');
 }
 
@@ -174,6 +247,15 @@ function showOverlay(title, sub, showAgain) {
   $('overlay').classList.remove('hidden');
 }
 function hideOverlay() { $('overlay').classList.add('hidden'); }
+
+/* 세로로 들고 있으면 회전을 안내 (전장이 가로로 넓어서 세로에서는 게임을 못 함) */
+function updateRotatePrompt() {
+  const inGameScreen = !$('game').classList.contains('hidden');
+  const portrait = window.matchMedia('(orientation: portrait)').matches && window.innerWidth < 900;
+  $('rotatePrompt').classList.toggle('hidden', !(inGameScreen && portrait));
+}
+window.addEventListener('resize', updateRotatePrompt);
+window.addEventListener('orientationchange', updateRotatePrompt);
 
 function renderLobby(room) {
   $('lobbyCode').textContent = room.code;
@@ -212,7 +294,8 @@ function startAnim(m) {
   state.phase = 'firing';
 
   setTimeout(() => {
-    state.terrain = Int16Array.from(m.terrain);
+    state.terrain = decodeTerrain(m.terrainB64);
+    rebuildTerrainBitmap();
     state.popups = m.log.map((l) => {
       const p = m.room.players.find((x) => x.id === l.to);
       return p ? { x: p.x, y: p.y, dmg: l.dmg, kind: l.kind, t0: performance.now() } : null;
@@ -220,8 +303,46 @@ function startAnim(m) {
     const mine = m.shots.find((s) => s.id === state.id);
     if (mine) state.myLastImpact = { x: mine.hit.x, y: mine.hit.y };
     applyRoom(m.room);
+    resyncMyPhys();
     state.anim = null;
   }, maxFlight * 1000 + 500);
+}
+
+/* ------------------------------------------------------------- 지형 렌더링(캐시) */
+/* 매 프레임 13600칸을 다시 그리면 느리니, 지형이 바뀔 때만 오프스크린 캔버스에 한 번 그려두고
+   평소에는 그 비트맵을 그대로 붙여넣기만 한다. 칸마다 둥근 사각형을 겹쳐 그려서 웜즈 같은
+   울퉁불퉁한 느낌을 낸다(정교한 마칭 스퀘어 없이 싸게 흉내). */
+const terrainCv = document.createElement('canvas');
+terrainCv.width = S.W; terrainCv.height = S.H;
+const terrainCtx = terrainCv.getContext('2d');
+
+function rebuildTerrainBitmap() {
+  const g = state.terrain;
+  if (!g) return;
+  terrainCtx.clearRect(0, 0, S.W, S.H);
+  const R = S.CELL * 0.85;
+  terrainCtx.fillStyle = '#3a5431';
+  for (let gy = 0; gy < S.GRID_H; gy++) {
+    for (let gx = 0; gx < S.GRID_W; gx++) {
+      if (!g[gy * S.GRID_W + gx]) continue;
+      // 표면(빈 칸과 맞닿은 칸)만 살짝 크게 그려서 뭉치면 부드러운 덩어리처럼 보이게 한다
+      terrainCtx.beginPath();
+      terrainCtx.arc(gx * S.CELL + S.CELL / 2, gy * S.CELL + S.CELL / 2, R, 0, Math.PI * 2);
+      terrainCtx.fill();
+    }
+  }
+  // 표면(맨 위쪽 solid 줄)에 풀빛 하이라이트를 얇게 덧그린다
+  terrainCtx.fillStyle = '#5c8a49';
+  for (let gx = 0; gx < S.GRID_W; gx++) {
+    for (let gy = 0; gy < S.GRID_H; gy++) {
+      if (g[gy * S.GRID_W + gx]) {
+        terrainCtx.beginPath();
+        terrainCtx.arc(gx * S.CELL + S.CELL / 2, gy * S.CELL + S.CELL / 2, R * 0.5, 0, Math.PI * 2);
+        terrainCtx.fill();
+        break;
+      }
+    }
+  }
 }
 
 /* ------------------------------------------------------------- 렌더링 */
@@ -239,16 +360,16 @@ function resize() {
   view.dpr = dpr; view.w = r.width; view.h = r.height;
   view.scale = Math.min(r.width / S.W, r.height / S.H);
   view.ox = (r.width - S.W * view.scale) / 2;
-  // 세로로 남는 공간은 위쪽(하늘)에 몰아준다. 포탄이 높이 날아가도 화면 안에 보인다.
-  view.oy = r.height - S.H * view.scale;
+  view.oy = (r.height - S.H * view.scale) / 2;
 }
 
 function guideTrace() {
   const p = me();
   if (!p || !p.alive || !state.terrain) return null;
-  const key = `${state.aim.angle}|${state.aim.power}|${state.wind}|${state.round}|${p.x}|${p.y}|${state.weapon}`;
+  const px = state.myPhys ? state.myPhys.x : p.x, py = state.myPhys ? state.myPhys.y : p.y;
+  const key = `${state.aim.angle}|${state.aim.power}|${state.wind}|${state.round}|${px.toFixed(0)}|${py.toFixed(0)}|${state.weapon}`;
   if (state.guideCache && state.guideCache.key === key) return state.guideCache.r;
-  const mz = S.muzzle({ x: p.x, y: p.y }, state.aim.angle);
+  const mz = S.muzzle({ x: px, y: py }, state.aim.angle);
   const v = S.aimToVelocity(state.aim.angle, state.aim.power);
   const tanks = state.players.filter((x) => x.alive).map((x) => ({ id: x.id, x: x.x, y: x.y, alive: true }));
   const trace = state.weapon === 'pierce' ? S.tracePierce : state.weapon === 'homing' ? S.traceHoming : S.traceShot;
@@ -284,23 +405,12 @@ function draw(now) {
   if (!state.terrain) return;
   ctx.setTransform(scale * dpr, 0, 0, scale * dpr, ox * dpr, oy * dpr);
 
-  // 지형
-  const t = state.terrain;
-  ctx.beginPath();
-  ctx.moveTo(0, S.H + 120);
-  for (let x = 0; x < S.W; x++) ctx.lineTo(x, t[x]);
-  ctx.lineTo(S.W, S.H + 120);
-  ctx.closePath();
-  const g = ctx.createLinearGradient(0, 200, 0, S.H);
-  g.addColorStop(0, '#4d6b3f'); g.addColorStop(0.12, '#3a5431'); g.addColorStop(1, '#22301d');
-  ctx.fillStyle = g; ctx.fill();
-  ctx.strokeStyle = '#6b8f56'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.drawImage(terrainCv, 0, 0);
 
-  // 지뢰 (남의 것도 보임 - 문서 설계상 숨긴 함정이 아니라 견제용)
+  // 지뢰 (남의 것도 보임 - 숨긴 함정이 아니라 견제용)
   for (const mn of state.mines) {
-    const gy = S.groundAt(state.terrain, mn.x);
-    ctx.fillStyle = mn.armed ? '#ff5c5c' : 'rgba(255,92,92,.4)';
-    ctx.beginPath(); ctx.arc(mn.x, gy - 4, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = mn.armed ? '#ff5c5c' : 'rgba(255,92,92,.45)';
+    ctx.beginPath(); ctx.arc(mn.x, mn.y, 7, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = '#1a0d0d'; ctx.lineWidth = 1.5; ctx.stroke();
   }
 
@@ -331,18 +441,21 @@ function draw(now) {
   }
 
   // 탱크
+  otherPlayersLerp();
   for (const p of state.players) {
     if (!p.alive) continue;
     const isMe = p.id === state.id;
-    const px = p.x, py = p.y;
+    const px = isMe && state.myPhys ? state.myPhys.x : (isMe ? p.x : p.rx);
+    const py = isMe && state.myPhys ? state.myPhys.y : (isMe ? p.y : p.ry);
+    const grap = isMe && state.myPhys ? state.myPhys.grappling : p.grappling;
 
     // 그래플링 훅 줄
-    if (p.grappling) {
+    if (grap) {
       ctx.strokeStyle = 'rgba(255,212,59,.85)'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
-      ctx.beginPath(); ctx.moveTo(px, py - S.TANK_R); ctx.lineTo(p.grappling.x, p.grappling.y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(px, py - S.TANK_R); ctx.lineTo(grap.x, grap.y); ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#ffd43b';
-      ctx.beginPath(); ctx.arc(p.grappling.x, p.grappling.y, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(grap.x, grap.y, 4, 0, Math.PI * 2); ctx.fill();
     }
 
     ctx.fillStyle = p.color;
@@ -398,7 +511,7 @@ function draw(now) {
         ctx.fillStyle = '#fff';
         ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
       } else {
-        if (!s.exploded) { s.exploded = true; S.carve(state.terrain, s.hit.x, s.hit.y, S.CARVE_R); }
+        if (!s.exploded) { s.exploded = true; S.carve(state.terrain, s.hit.x, s.hit.y, S.CARVE_R); rebuildTerrainBitmap(); }
         const age = el - s.flightTime;
         if (age < 0.45) {
           const k = age / 0.45;
@@ -455,9 +568,9 @@ function updateHud() {
   $('btnFire').disabled = !canAim;
   document.querySelectorAll('.wbtn').forEach((b) => { b.disabled = !canAim; });
 
-  // v1.1 이동 툴바 상태
   $('btnLeft').disabled = !canAct;
   $('btnRight').disabled = !canAct;
+  $('btnJump').disabled = !canAct;
   $('hookPad').classList.toggle('armed', !!canAct);
   $('btnChute').disabled = !canAct || !p || p.parachuteBudget <= 0;
   $('btnMine').disabled = !canAct || !p || !p.items || p.items.mineCount <= 0;
@@ -466,10 +579,7 @@ function updateHud() {
   $('btnRight').classList.toggle('on', state.moveDirHeld === 1);
   $('btnChute').classList.toggle('on', state.chuteHeld);
 
-  if (p) {
-    $('moveBudgetBar').style.width = Math.max(0, (p.moveBudget / S.MOVE_CAP) * 100) + '%';
-    $('chuteBudgetBar').style.width = Math.max(0, (p.parachuteBudget / S.PARACHUTE_BUDGET) * 100) + '%';
-  }
+  if (p) $('chuteBudgetBar').style.width = Math.max(0, (p.parachuteBudget / S.PARACHUTE_BUDGET) * 100) + '%';
 }
 
 function syncKnob() {
@@ -481,6 +591,9 @@ function syncKnob() {
 }
 
 function loop(now) {
+  const dt = state.lastFrameT ? Math.min(0.1, (now - state.lastFrameT) / 1000) : 0;
+  state.lastFrameT = now;
+  stepMyPhysics(dt);
   draw(now); updateHud();
   if (!dragging) syncKnob();
   requestAnimationFrame(loop);
@@ -550,11 +663,12 @@ function fire() {
   if ($('btnFire').disabled) return;
   state.locked = true;
   setFireButton(true);
+  state.moveDirHeld = 0;
   send('lock', { angle: state.aim.angle, power: state.aim.power, weapon: state.weapon });
 }
 $('btnFire').addEventListener('click', fire);
 
-/* ------------------------------------------------------------- v1.1 실시간 이동 입력 */
+/* ------------------------------------------------------------- 실시간 이동 입력 */
 
 function setMoveDir(d) {
   if (state.moveDirHeld === d) return;
@@ -576,16 +690,15 @@ bindHold($('btnChute'),
   () => { state.chuteHeld = true; send('parachute', { on: true }); },
   () => { if (state.chuteHeld) { state.chuteHeld = false; send('parachute', { on: false }); } });
 
-$('btnMine').addEventListener('click', () => {
-  if ($('btnMine').disabled) return;
-  const p = me();
-  if (p) send('placeMine', { x: p.x });
-});
-$('btnTerra').addEventListener('click', () => {
-  if ($('btnTerra').disabled) return;
-  const p = me();
-  if (p) send('useTerraform', { x: p.x });
-});
+function doJump() {
+  if ($('btnJump').disabled) return;
+  state.wantJumpLocal = true;   // 로컬 예측에도 즉시 반영
+  send('jump', {});
+}
+$('btnJump').addEventListener('click', doJump);
+
+$('btnMine').addEventListener('click', () => { if (!$('btnMine').disabled) send('placeMine', {}); });
+$('btnTerra').addEventListener('click', () => { if (!$('btnTerra').disabled) send('useTerraform', {}); });
 
 // 좌우 이동은 방향키를 누르고 있는 동안만 이동하도록 keydown/keyup을 함께 본다
 const heldKeys = new Set();
@@ -597,12 +710,13 @@ window.addEventListener('keydown', (e) => {
 
   if (e.key === 'ArrowLeft') { setMoveDir(-1); e.preventDefault(); return; }
   if (e.key === 'ArrowRight') { setMoveDir(1); e.preventDefault(); return; }
-  if (e.key === 'ArrowUp') { state.aim.power = Math.min(100, state.aim.power + step); sendAim(); e.preventDefault(); return; }
+  if (e.key === 'ArrowUp') { doJump(); e.preventDefault(); return; }
+  if (e.key === 'w' || e.key === 'W') { doJump(); return; }
   if (e.key === 'ArrowDown') { state.aim.power = Math.max(0, state.aim.power - step); sendAim(); e.preventDefault(); return; }
   if (e.key === 'a' || e.key === 'A') { state.aim.angle = Math.min(180, state.aim.angle + step); sendAim(); return; }
   if (e.key === 'd' || e.key === 'D') { state.aim.angle = Math.max(0, state.aim.angle - step); sendAim(); return; }
   if (e.key === ' ') { fire(); e.preventDefault(); return; }
-  if (e.key === 'g' || e.key === 'G') { fireGrapple(true); return; }
+  if (e.key === 'g' || e.key === 'G') { send('grappleShot', { auto: true }); return; }
   if (e.key === 'f' || e.key === 'F') { state.chuteHeld = true; send('parachute', { on: true }); return; }
 });
 window.addEventListener('keyup', (e) => {
@@ -612,17 +726,28 @@ window.addEventListener('keyup', (e) => {
   if ((e.key === 'f' || e.key === 'F') && state.chuteHeld) { state.chuteHeld = false; send('parachute', { on: false }); }
 });
 
-/* ------------------------------------------------------------- v1.1 그래플링 훅 */
+/* ------------------------------------------------------------- 그래플링 훅 (전방위 360도) */
 
 const hookPad = $('hookPad'), hookKnob = $('hookKnob');
 let hookDown = false, hookStart = null, hookMoved = false;
 
-function fireGrapple(auto) {
-  if ($('hookPad').classList.contains('armed') === false) return;
-  send('grappleShot', { auto: true });
+function fireGrappleLocal(angle) {
+  // 서버에 요청을 보내는 동시에, 같은 물리 함수로 로컬 지형에 쏴봐서 맞으면 즉시 그려준다(반응성)
+  const p = me();
+  if (p && state.myPhys && state.terrain) {
+    const anchor = S.grappleAnchor(state.myPhys.x, state.myPhys.y - S.TANK_R, angle, state.terrain);
+    if (anchor) { state.myPhys.grappling = anchor; state.myPhys.grounded = false; }
+  }
 }
 
-function hookPoint(e) {
+hookPad.addEventListener('pointerdown', (e) => {
+  if (!hookPad.classList.contains('armed')) return;
+  hookDown = true; hookMoved = false; hookStart = { x: e.clientX, y: e.clientY };
+  hookPad.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+hookPad.addEventListener('pointermove', (e) => {
+  if (!hookDown) return;
   const r = hookPad.getBoundingClientRect();
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
   const dx = e.clientX - cx, dy = e.clientY - cy;
@@ -632,26 +757,27 @@ function hookPoint(e) {
   const cl = Math.min(1, dist / R);
   const kx = (dx / (dist || 1)) * cl * R, ky = (dy / (dist || 1)) * cl * R;
   hookKnob.style.transform = `translate(${kx}px, ${ky}px)`;
-  return { dx, dy, dist };
-}
-
-hookPad.addEventListener('pointerdown', (e) => {
-  if (!hookPad.classList.contains('armed')) return;
-  hookDown = true; hookMoved = false; hookStart = { x: e.clientX, y: e.clientY };
-  hookPad.setPointerCapture(e.pointerId);
   e.preventDefault();
 });
-hookPad.addEventListener('pointermove', (e) => { if (hookDown) { hookPoint(e); e.preventDefault(); } });
 hookPad.addEventListener('pointerup', (e) => {
   if (!hookDown) return;
   hookDown = false;
   if (!hookMoved) {
+    const p = me();
+    if (p) {
+      const foes = state.players.filter((x) => x.alive && x.id !== state.id && (!state.settings.teams || x.team !== p.team));
+      const target = foes.sort((a, b) => Math.abs(a.x - p.x) - Math.abs(b.x - p.x))[0];
+      const angle = target ? (target.x > p.x ? 55 : 125) : 90;
+      fireGrappleLocal(angle);
+    }
     send('grappleShot', { auto: true });
   } else {
+    // 훅은 슬링샷(반대 방향)이 아니라 드래그한 방향 그대로 조준한다 (조이스틱처럼 직관적으로)
     const dx = e.clientX - hookStart.x, dy = e.clientY - hookStart.y;
-    let ang = (Math.atan2(dy, -dx) * 180) / Math.PI;
-    if (ang < 0) ang = -dx > 0 ? 0 : 180;
-    send('grappleShot', { angle: Math.max(0, Math.min(180, ang)) });
+    let ang = (Math.atan2(-dy, dx) * 180) / Math.PI;
+    if (ang < 0) ang += 360;
+    fireGrappleLocal(ang);
+    send('grappleShot', { angle: ang });
   }
   hookKnob.style.transform = 'translate(0,0)';
 });
