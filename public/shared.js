@@ -52,7 +52,7 @@
 
   /* v1.1/v1.2 — 실시간 이동 (조준 페이즈 안에서 동작) */
   const TICK_MS = 50;             // 서버 이동 계산 주기
-  const BROADCAST_MS = 150;       // 위치를 전원에게 알리는 주기
+  const BROADCAST_MS = 100;       // 위치를 전원에게 알리는 주기
   const MOVE_SPEED = 220;         // 좌우 이동 속도(px/s)
   const MOVE_CAP = 999999;        // v1.2: 거리 캡 대신 중력·지형이 자연스럽게 이동을 제한한다 (사실상 무제한)
   const JUMP_SPEED = 320;         // 점프 초기 상승 속도(px/s)

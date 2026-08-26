@@ -310,7 +310,7 @@ function tickMovement(room) {
   if (room.moveTick % Math.round(S.BROADCAST_MS / S.TICK_MS) === 0) {
     broadcast(room, 'positions', {
       tanks: room.players.map((p) => ({
-        id: p.id, x: p.x, y: p.y, hp: p.hp, alive: p.alive, grounded: p.grounded,
+        id: p.id, x: p.x, y: p.y, vy: p.vy, hp: p.hp, alive: p.alive, grounded: p.grounded,
         moveDir: p.moveDir, grappling: p.grappling ? { x: p.grappling.x, y: p.grappling.y } : null,
         parachuteBudget: p.parachuteBudget, moveStunned: p.moveStunned,
       })),

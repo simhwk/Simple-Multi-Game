@@ -63,6 +63,7 @@ function handle(m) {
       state.myLastImpact = null;
       applyRoom(m.room);
       resyncMyPhys();
+      resyncOthersPhys();
       break;
 
     case 'roundStart':
@@ -74,18 +75,21 @@ function handle(m) {
       state.moveDirHeld = 0; state.chuteHeld = false;
       applyRoom(m.room);
       resyncMyPhys();
+      resyncOthersPhys();
       hideOverlay();
       setFireButton(false);
       renderWeaponButtons();
       break;
 
-    // AIMING 중 150ms마다 오는 실시간 위치. 다른 필드는 건드리지 않고 병합만 한다.
+    // AIMING 중 실시간으로 오는 위치. 다른 필드는 건드리지 않고 병합만 한다.
     case 'positions':
       for (const t of m.tanks) {
         const p = state.players.find((pl) => pl.id === t.id);
-        if (p) Object.assign(p, t);
+        if (!p) continue;
+        Object.assign(p, t);
+        if (t.id === state.id) reconcileMyPhys(t);
+        else reconcileOtherPhys(p, t);
       }
-      reconcileMyPhys(m.tanks.find((t) => t.id === state.id));
       break;
 
     case 'mineExplode': {
@@ -101,6 +105,7 @@ function handle(m) {
       rebuildTerrainBitmap();
       applyRoom(m.room);
       resyncMyPhys();
+      resyncOthersPhys();
       break;
 
     case 'progress':
@@ -190,21 +195,51 @@ function stepMyPhysics(dt) {
   }
 }
 
-function otherPlayersLerp() {
+/* 다른 사람 탱크: 예전엔 마지막 서버 좌표를 그냥 지수보간(lerp)으로 쫓아가기만 해서
+   150ms마다 오는 좌표를 따라잡느라 감속-가속을 반복하는 "뭉근한" 움직임이었다.
+   이제는 내 탱크와 같은 물리 함수(S.tickTankPhysics/tickGrapple)를 서버가 알려주는
+   moveDir·grappling·vy로 그대로 돌려서 진짜로 걷고 떨어지게 하고, 새 좌표가 오면
+   그 값으로 살짝만 보정한다. 그래서 남의 탱크도 내 탱크만큼 매 프레임 부드럽다. */
+function resyncOthersPhys() {
   for (const p of state.players) {
     if (p.id === state.id) continue;
-    if (p.rx === undefined) { p.rx = p.x; p.ry = p.y; }
-    p.rx += (p.x - p.rx) * 0.28;
-    p.ry += (p.y - p.ry) * 0.28;
+    p.phys = { x: p.x, y: p.y, vy: 0, grounded: true, airStartY: p.y, grappling: null };
+  }
+}
+
+function reconcileOtherPhys(p, t) {
+  if (!t) return;
+  if (!p.phys) p.phys = { x: t.x, y: t.y, vy: t.vy || 0, grounded: !!t.grounded, airStartY: t.y, grappling: null };
+  const dx = t.x - p.phys.x, dy = t.y - p.phys.y;
+  if (Math.hypot(dx, dy) > 46) {
+    p.phys.x = t.x; p.phys.y = t.y; p.phys.airStartY = t.y;
+  } else {
+    p.phys.x += dx * 0.3; p.phys.y += dy * 0.3;
+  }
+  p.phys.vy = t.vy || 0;
+  p.phys.grounded = !!t.grounded;
+  p.phys.grappling = t.grappling ? { x: t.grappling.x, y: t.grappling.y } : null;
+}
+
+function stepOthersPhysics(dt) {
+  if (state.phase !== 'aiming' || !state.terrain) return;
+  state.othersPhysAccum = (state.othersPhysAccum || 0) + dt;
+  while (state.othersPhysAccum >= TICK_S) {
+    state.othersPhysAccum -= TICK_S;
+    for (const p of state.players) {
+      if (p.id === state.id || !p.alive || p.moveStunned || !p.phys) continue;
+      if (p.phys.grappling) S.tickGrapple(p.phys, TICK_S);
+      else S.tickTankPhysics(p.phys, state.terrain, TICK_S, p.moveDir || 0, false);
+    }
   }
 }
 
 function applyRoom(room) {
-  // 화면 좌표 보간용 rx/ry를 새 players 배열로 이어받는다 (안 그러면 room 갱신마다 살짝 튐)
+  // 물리 예측 상태(phys)를 새 players 배열로 이어받는다 (안 그러면 room 갱신마다 살짝 튐)
   const prevById = new Map(state.players.map((p) => [p.id, p]));
   for (const p of room.players) {
     const old = prevById.get(p.id);
-    if (old && old.rx !== undefined) { p.rx = old.rx; p.ry = old.ry; }
+    if (old && old.phys) p.phys = old.phys;
   }
   state.players = room.players;
   state.mines = room.mines || [];
@@ -304,6 +339,7 @@ function startAnim(m) {
     if (mine) state.myLastImpact = { x: mine.hit.x, y: mine.hit.y };
     applyRoom(m.room);
     resyncMyPhys();
+    resyncOthersPhys();
     state.anim = null;
   }, maxFlight * 1000 + 500);
 }
@@ -441,13 +477,12 @@ function draw(now) {
   }
 
   // 탱크
-  otherPlayersLerp();
   for (const p of state.players) {
     if (!p.alive) continue;
     const isMe = p.id === state.id;
-    const px = isMe && state.myPhys ? state.myPhys.x : (isMe ? p.x : p.rx);
-    const py = isMe && state.myPhys ? state.myPhys.y : (isMe ? p.y : p.ry);
-    const grap = isMe && state.myPhys ? state.myPhys.grappling : p.grappling;
+    const px = isMe ? (state.myPhys ? state.myPhys.x : p.x) : (p.phys ? p.phys.x : p.x);
+    const py = isMe ? (state.myPhys ? state.myPhys.y : p.y) : (p.phys ? p.phys.y : p.y);
+    const grap = isMe ? (state.myPhys ? state.myPhys.grappling : p.grappling) : (p.phys ? p.phys.grappling : p.grappling);
 
     // 그래플링 훅 줄
     if (grap) {
@@ -594,6 +629,7 @@ function loop(now) {
   const dt = state.lastFrameT ? Math.min(0.1, (now - state.lastFrameT) / 1000) : 0;
   state.lastFrameT = now;
   stepMyPhysics(dt);
+  stepOthersPhysics(dt);
   draw(now); updateHud();
   if (!dragging) syncKnob();
   requestAnimationFrame(loop);
